@@ -93,26 +93,63 @@ def test_collate_and_dataloader(dummy_valvular_df, tmp_path):
         break
 
 
-def test_build_valvular_manifest_runner(dummy_valvular_df, tmp_path):
-    cohort_path = tmp_path / "cohort.parquet"
-    dummy_valvular_df.drop(columns=["echo_embedding", "ecg_embedding"]).to_parquet(
-        cohort_path, index=False
-    )
+def test_dataloaders_drop_rows_missing_a_modality(dummy_valvular_df, tmp_path):
+    dummy_valvular_df.loc[0, "ecg_embedding"] = None
+    dummy_valvular_df.at[1, "echo_embedding"] = [float("nan")] * 1024
+    path = tmp_path / "manifest.parquet"
+    dummy_valvular_df.to_parquet(path, index=False)
 
+    loaders = create_valvular_dataloaders(path, batch_size=4)
+
+    assert len(loaders["train"].dataset) == 12
+
+
+def test_dataset_refuses_manifest_without_embeddings(dummy_valvular_df):
+    with pytest.raises(KeyError, match="echo_embedding"):
+        ValvularMultimodalDataset(dummy_valvular_df.drop(columns=["echo_embedding"]))
+
+
+def _write_manifest_inputs(df, tmp_path):
+    cohort_path = tmp_path / "cohort.parquet"
+    echo_path = tmp_path / "echo.parquet"
+    ecg_path = tmp_path / "ecg.parquet"
+    df.drop(columns=["echo_embedding", "ecg_embedding"]).to_parquet(cohort_path, index=False)
+    df[["subject_id", "echo_embedding"]].to_parquet(echo_path, index=False)
+    df[["subject_id", "ecg_embedding"]].to_parquet(ecg_path, index=False)
+    return cohort_path, echo_path, ecg_path
+
+
+def test_build_valvular_manifest_runner(dummy_valvular_df, tmp_path):
+    cohort_path, echo_path, ecg_path = _write_manifest_inputs(dummy_valvular_df, tmp_path)
     out_manifest = tmp_path / "out_manifest.parquet"
-    out_meta = tmp_path / "out_meta.csv"
-    out_json = tmp_path / "out_summary.json"
 
     summary = build_valvular_manifest(
         cohort_path=cohort_path,
-        echo_path=None,
-        ecg_path=None,
+        echo_path=echo_path,
+        ecg_path=ecg_path,
         out_manifest=out_manifest,
-        out_meta_csv=out_meta,
-        out_summary_json=out_json,
+        out_meta_csv=tmp_path / "out_meta.csv",
+        out_summary_json=tmp_path / "out_summary.json",
     )
 
     assert summary["n_rows"] == 20
-    assert out_manifest.exists()
-    assert out_meta.exists()
-    assert out_json.exists()
+    built = pd.read_parquet(out_manifest)
+    expected = dummy_valvular_df.set_index("subject_id")["echo_embedding"]
+    for _, row in built.iterrows():
+        np.testing.assert_allclose(row["echo_embedding"], expected[row["subject_id"]])
+
+
+def test_build_valvular_manifest_needs_real_embeddings(dummy_valvular_df, tmp_path):
+    cohort_path, echo_path, _ = _write_manifest_inputs(dummy_valvular_df, tmp_path)
+    out_manifest = tmp_path / "out_manifest.parquet"
+
+    with pytest.raises(FileNotFoundError, match="HuBERT-ECG"):
+        build_valvular_manifest(
+            cohort_path=cohort_path,
+            echo_path=echo_path,
+            ecg_path=tmp_path / "nope.parquet",
+            out_manifest=out_manifest,
+            out_meta_csv=tmp_path / "out_meta.csv",
+            out_summary_json=tmp_path / "out_summary.json",
+        )
+    assert not out_manifest.exists()

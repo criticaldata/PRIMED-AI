@@ -94,7 +94,7 @@ class MultiTargetValvularClassifier:
     """Trains independent regularized classifiers for each valvular disease target."""
 
     def __init__(self, cs=None, cv: int = 5, seed: int = 42):
-        self.cs = cs or np.logspace(-3, 2, 10)
+        self.cs = np.logspace(-3, 2, 10) if cs is None else cs
         self.cv = cv
         self.seed = seed
         self.scaler = StandardScaler()

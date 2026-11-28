@@ -31,6 +31,10 @@ ecg = [
 echo = [
     "decord>=0.6",
 ]
+valvular = [
+    "medspacy>=1.1",
+    "loguru",
+]
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]

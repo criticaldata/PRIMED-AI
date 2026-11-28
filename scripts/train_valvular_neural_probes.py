@@ -175,7 +175,8 @@ def main():
     repo_root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--cohort", default=str(repo_root / "cohort" / "valvular_cohort_with_splits.parquet")
+        "--manifest",
+        default=str(repo_root / "data" / "processed" / "valvular_echo_hubert_manifest.parquet"),
     )
     parser.add_argument("--out-dir", default=str(repo_root / "results" / "valvular_neural"))
     parser.add_argument("--model", choices=["cross_attn", "concat_mlp"], default="cross_attn")
@@ -193,7 +194,7 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     log.info("Creating Task B Valvular Multimodal DataLoaders...")
-    loaders = create_valvular_dataloaders(args.cohort, batch_size=args.batch_size)
+    loaders = create_valvular_dataloaders(args.manifest, batch_size=args.batch_size)
 
     log.info("Instantiating %s model architecture...", args.model)
     if args.model == "cross_attn":

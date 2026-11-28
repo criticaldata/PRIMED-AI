@@ -12,6 +12,7 @@ Supports:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -20,6 +21,8 @@ import numpy as np
 import pandas as pd
 import torch
 from torch.utils.data import DataLoader, Dataset
+
+log = logging.getLogger(__name__)
 
 VALVULAR_TARGETS = [
     "as_moderate_or_severe",
@@ -32,6 +35,25 @@ VALVULAR_GRADES = [
     "mr_grade",
     "tr_grade",
 ]
+
+
+def paired_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """Rows with a finite embedding in both modalities; KeyError if a column is absent."""
+    cols = ("echo_embedding", "ecg_embedding")
+    missing = [c for c in cols if c not in df.columns]
+    if missing:
+        # a label-only cohort used to load as all-zero inputs and train without complaint
+        raise KeyError(
+            f"{missing} not in the manifest; build it with scripts/build_valvular_manifest.py"
+        )
+
+    def usable(v) -> bool:
+        return v is not None and bool(np.isfinite(np.asarray(v, dtype=np.float32)).all())
+
+    keep = df[cols[0]].map(usable) & df[cols[1]].map(usable)
+    if not keep.all():
+        log.warning("dropping %d of %d rows without both embeddings", (~keep).sum(), len(df))
+    return df[keep].reset_index(drop=True)
 
 
 @dataclass
@@ -57,6 +79,9 @@ class ValvularMultimodalDataset(Dataset):
         echo_dim: int = 1024,
         ecg_dim: int = 768,
     ):
+        missing = [c for c in ("echo_embedding", "ecg_embedding") if c not in manifest_df.columns]
+        if missing:
+            raise KeyError(f"{missing} not in the manifest")
         if split is not None:
             self.df = manifest_df[manifest_df["split"] == split].copy().reset_index(drop=True)
         else:
@@ -175,6 +200,8 @@ def create_valvular_dataloaders(
         if str(manifest_path).endswith(".parquet")
         else pd.read_csv(manifest_path)
     )
+    # the probes take no availability mask, so a row missing a modality can't be trained on
+    df = paired_rows(df)
 
     train_ds = ValvularMultimodalDataset(df, split="train")
     val_ds = ValvularMultimodalDataset(df, split="val", mask_modality=mask_modality_eval)
