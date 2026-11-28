@@ -23,6 +23,7 @@ dev = [
     "pytest",
     "pre-commit",
     "ruff",
+    "openpyxl>=3.1",
 ]
 ecg = [
     "huggingface_hub>=0.23",
@@ -30,6 +31,10 @@ ecg = [
 ]
 echo = [
     "decord>=0.6",
+]
+annotation = [
+    "openpyxl>=3.1",
+    "scipy>=1.10",
 ]
 
 [build-system]
