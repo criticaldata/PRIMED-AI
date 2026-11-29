@@ -37,8 +37,31 @@ VALVULAR_GRADES = [
 ]
 
 
+def _vector(v) -> np.ndarray | None:
+    """One float32 study vector, or None when the cell holds nothing usable.
+
+    A clip-level ``(n_clips, dim)`` cell is mean-pooled: nothing downstream of this loader
+    takes a clip mask, and pooled is what the Task A probes settled on (E12).
+    """
+    if v is None or (isinstance(v, float) and np.isnan(v)):
+        return None
+    arr = np.asarray(v)
+    if arr.size == 0:
+        return None
+    if arr.dtype == object:
+        # parquet hands list<list<float>> back as an array of per-clip arrays
+        arr = np.stack(arr)
+    arr = arr.astype(np.float32)
+    if arr.ndim == 2:
+        arr = arr.mean(axis=0)
+    return arr if arr.ndim == 1 and np.isfinite(arr).all() else None
+
+
 def paired_rows(df: pd.DataFrame) -> pd.DataFrame:
-    """Rows with a finite embedding in both modalities; KeyError if a column is absent."""
+    """Rows with a finite embedding in both modalities, parsed to study-level vectors.
+
+    KeyError if an embedding column is absent.
+    """
     cols = ("echo_embedding", "ecg_embedding")
     missing = [c for c in cols if c not in df.columns]
     if missing:
@@ -46,11 +69,10 @@ def paired_rows(df: pd.DataFrame) -> pd.DataFrame:
         raise KeyError(
             f"{missing} not in the manifest; build it with scripts/build_valvular_manifest.py"
         )
-
-    def usable(v) -> bool:
-        return v is not None and bool(np.isfinite(np.asarray(v, dtype=np.float32)).all())
-
-    keep = df[cols[0]].map(usable) & df[cols[1]].map(usable)
+    df = df.copy()
+    for c in cols:
+        df[c] = [_vector(v) for v in df[c]]
+    keep = df[cols[0]].notna() & df[cols[1]].notna()
     if not keep.all():
         log.warning("dropping %d of %d rows without both embeddings", (~keep).sum(), len(df))
     return df[keep].reset_index(drop=True)
@@ -76,49 +98,26 @@ class ValvularMultimodalDataset(Dataset):
         manifest_df: pd.DataFrame,
         split: str | None = None,
         mask_modality: str | None = None,  # 'echo', 'ecg', or None
-        echo_dim: int = 1024,
-        ecg_dim: int = 768,
     ):
-        missing = [c for c in ("echo_embedding", "ecg_embedding") if c not in manifest_df.columns]
-        if missing:
-            raise KeyError(f"{missing} not in the manifest")
         if split is not None:
-            self.df = manifest_df[manifest_df["split"] == split].copy().reset_index(drop=True)
-        else:
-            self.df = manifest_df.copy().reset_index(drop=True)
-
+            manifest_df = manifest_df[manifest_df["split"] == split]
+        self.df = paired_rows(manifest_df)
+        if len(self.df) != len(manifest_df):
+            # a missing embedding used to be zero-filled here, which the probes cannot tell
+            # apart from a real input; masking is the only place a zero vector is legitimate
+            raise ValueError(
+                f"{len(manifest_df) - len(self.df)} row(s) lack a usable echo or ECG embedding; "
+                "drop them with paired_rows() before building the dataset"
+            )
         self.mask_modality = mask_modality
-        self.echo_dim = echo_dim
-        self.ecg_dim = ecg_dim
 
     def __len__(self) -> int:
         return len(self.df)
 
     def __getitem__(self, idx: int) -> dict:
         row = self.df.iloc[idx]
-
-        # Extract embeddings
-        if (
-            "echo_embedding" in row
-            and row["echo_embedding"] is not None
-            and not (isinstance(row["echo_embedding"], float) and np.isnan(row["echo_embedding"]))
-        ):
-            echo_vec = np.asarray(row["echo_embedding"], dtype=np.float32)
-            has_echo = True
-        else:
-            echo_vec = np.zeros(self.echo_dim, dtype=np.float32)
-            has_echo = False
-
-        if (
-            "ecg_embedding" in row
-            and row["ecg_embedding"] is not None
-            and not (isinstance(row["ecg_embedding"], float) and np.isnan(row["ecg_embedding"]))
-        ):
-            ecg_vec = np.asarray(row["ecg_embedding"], dtype=np.float32)
-            has_ecg = True
-        else:
-            ecg_vec = np.zeros(self.ecg_dim, dtype=np.float32)
-            has_ecg = False
+        echo_vec, ecg_vec = row["echo_embedding"], row["ecg_embedding"]
+        has_echo = has_ecg = True
 
         # Apply runtime missing modality dropout
         if self.mask_modality == "echo":

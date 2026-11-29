@@ -109,6 +109,7 @@ def test_extraction_query_stops_over_the_byte_cap():
         def query(self, sql, job_config):
             self.calls += 1
             assert job_config.dry_run
+            assert job_config.use_query_cache is False
             return Job()
 
     client = Client()

@@ -72,6 +72,10 @@ manifest with a prevalence gate (#95).
 - The manifest joins embeddings on `subject_id`, not on the study (#95).
 - Loud-vs-silent is computed inline with fixed 0.5 / 0.35 thresholds and does not go
   through `primed_ai.failure` (#98).
+- Clip-level echo embeddings (`(n_clips, 1024)`) are mean-pooled to one vector per study
+  at load; no Task B probe takes clip tokens yet.
+- Rows without a usable embedding in both modalities are dropped at load, with the count
+  logged. They are never zero-filled.
 
 ---
 

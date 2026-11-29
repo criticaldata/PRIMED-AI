@@ -290,7 +290,10 @@ def fetch_discharge_notes_with_ecg(
     WHERE (LOWER(n.text) LIKE '%aortic valve%' OR LOWER(n.text) LIKE '%mitral valve%' OR LOWER(n.text) LIKE '%tricuspid valve%' OR LOWER(n.text) LIKE '%echocardiogram%')
     {limit_clause}
     """
-    dry = client.query(query, job_config=bigquery.QueryJobConfig(dry_run=True))
+    # a cached result estimates as 0 bytes, which would wave any query through the cap
+    dry = client.query(
+        query, job_config=bigquery.QueryJobConfig(dry_run=True, use_query_cache=False)
+    )
     estimate = dry.total_bytes_processed / GIB
     log.info("Dry-run estimate: %.2f GiB (cap %.0f GiB)", estimate, max_gib)
     if estimate > max_gib:

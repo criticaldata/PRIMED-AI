@@ -109,6 +109,28 @@ def test_dataset_refuses_manifest_without_embeddings(dummy_valvular_df):
         ValvularMultimodalDataset(dummy_valvular_df.drop(columns=["echo_embedding"]))
 
 
+def test_dataset_refuses_rows_missing_an_embedding(dummy_valvular_df):
+    dummy_valvular_df.loc[0, "ecg_embedding"] = None
+    with pytest.raises(ValueError, match="1 row"):
+        ValvularMultimodalDataset(dummy_valvular_df, split="train")
+    # the gap is in train, so the other splits still load
+    assert len(ValvularMultimodalDataset(dummy_valvular_df, split="test")) == 4
+
+
+def test_clip_level_echo_embeddings_are_mean_pooled(dummy_valvular_df, tmp_path):
+    rng = np.random.default_rng(0)
+    clips = [rng.normal(0, 1, (1 + i % 3, 1024)).astype(np.float32) for i in range(20)]
+    dummy_valvular_df["echo_embedding"] = [c.tolist() for c in clips]
+    path = tmp_path / "clip_manifest.parquet"
+    dummy_valvular_df.to_parquet(path, index=False)
+
+    loaders = create_valvular_dataloaders(path, batch_size=4)
+
+    batch = next(iter(loaders["test"]))
+    assert batch.echo_emb.shape == (4, 1024)
+    np.testing.assert_allclose(batch.echo_emb[0].numpy(), clips[16].mean(axis=0), rtol=1e-5)
+
+
 def _write_manifest_inputs(df, tmp_path):
     cohort_path = tmp_path / "cohort.parquet"
     echo_path = tmp_path / "echo.parquet"
