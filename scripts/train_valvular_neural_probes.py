@@ -33,6 +33,13 @@ from primed_ai.probes.valvular import auprc_safe, auroc_safe, bootstrap_ci
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger("train_valvular_neural_probes")
 
+# How this script simulates a missing modality, written to metrics.json next to the linear
+# script's "standardized space" entry so the two can be told apart from the results file.
+NEURAL_MASKING = {
+    "concat_mlp": "zeros in place of the pooled embedding (probe mask_echo / mask_ecg)",
+    "cross_attn": "zeros in place of the projected tokens (probe mask_echo / mask_ecg)",
+}
+
 TARGET_KEYS = [
     ("as_logits", "as_moderate_or_severe", "Aortic Stenosis (Mod/Sev)"),
     ("mr_logits", "mr_moderate_or_severe", "Mitral Regurgitation (Mod/Sev)"),
@@ -74,24 +81,26 @@ def compute_multitask_loss(
     grade_weight: float = 0.3,
     label_known: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    # Binary gate losses, over the rows that have a label for that gate
+    known_all = torch.ones_like(labels, dtype=torch.bool) if label_known is None else label_known
+
+    # Binary gate losses, over the rows that have a label for that gate. Each target's loss
+    # is a mean over its own labelled rows, so a target with two labelled rows in a batch
+    # weighs as much as one with sixty-four.
     total_gate_loss = outputs["as_logits"].sum() * 0.0
     for i, (logit_key, _, _) in enumerate(TARGET_KEYS):
-        known = (
-            torch.ones_like(labels[:, i], dtype=torch.bool)
-            if label_known is None
-            else label_known[:, i]
-        )
+        known = known_all[:, i]
         if known.any():
             total_gate_loss = total_gate_loss + bce_loss_fn(
                 outputs[logit_key][known], labels[known, i]
             )
 
-    # Ordinal grade losses (masked where grade == -1)
+    # Ordinal grade losses, over the rows that have a grade (-1 = none) and a label for that
+    # valve. A grade on a study with no label would train the grade head on a row the gate
+    # head is told to ignore; with the note-based grades a 0 can mean "not mentioned".
     grade_losses = []
     for i, grade_key in enumerate(["as_grade_logits", "mr_grade_logits", "tr_grade_logits"]):
         target_g = grades[:, i].long()
-        valid_mask = target_g >= 0
+        valid_mask = (target_g >= 0) & known_all[:, i]
         if valid_mask.any():
             grade_losses.append(ce_loss_fn(outputs[grade_key][valid_mask], target_g[valid_mask]))
 
@@ -332,6 +341,7 @@ def main():
         "n_train": len(loaders["train"].dataset),
         "n_val": len(loaders["val"].dataset),
         "n_test": len(loaders["test"].dataset),
+        "missing_modality_masking": NEURAL_MASKING[args.model],
         "full_multimodal": full_eval["metrics"],
         "drop_ecg": drop_ecg_eval["metrics"],
         "drop_echo": drop_echo_eval["metrics"],

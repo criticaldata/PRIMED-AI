@@ -81,6 +81,11 @@ manifest with a prevalence gate (#95).
   out of that target's fit, loss and metrics, and counted as `n_missing_label`.
 - The linear probes simulate a missing modality by zeroing its columns after the scaler,
   which is the training mean. Zeroing the raw embedding reaches the model as `-mean / std`.
+- The neural probes simulate it differently: the probe replaces the modality with zeros
+  (`mask_echo` / `mask_ecg`), as Task A does. Both scripts write which one they used to
+  `metrics.json` as `missing_modality_masking`. Whether zeros are the right simulation is #103.
+- In the neural loss the ordinal grade term, like the gate term, skips a study that has no
+  label for that valve.
 - Inner CV for the linear probes is `StratifiedGroupKFold` on `subject_id`. With few
   positive patients it uses fewer folds and logs it; with fewer than two it stops.
 - Bootstrap AUROC intervals report `n_auroc_replicates` and `n_auroc_discarded`.

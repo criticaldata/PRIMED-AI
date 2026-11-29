@@ -159,6 +159,31 @@ def test_missing_label_adds_nothing_to_the_neural_loss():
     nothing.backward()  # still attached to the graph
 
 
+def test_grade_loss_skips_rows_without_a_label_for_that_valve():
+    torch.manual_seed(0)
+    out = {k: torch.zeros(4) for k, _, _ in neural_script.TARGET_KEYS}
+    out.update(
+        {k: torch.randn(4, 4) for k in ("as_grade_logits", "mr_grade_logits", "tr_grade_logits")}
+    )
+    labels = torch.zeros(4, 3)
+    grades = -torch.ones(4, 3)
+    grades[:, 0] = torch.tensor([0.0, 3.0, 1.0, 2.0])  # AS grades on every row
+    bce, ce = torch.nn.BCEWithLogitsLoss(), torch.nn.CrossEntropyLoss()
+    known = torch.ones(4, 3, dtype=torch.bool)
+    known[:2, 0] = False  # the first two studies have no AS label
+
+    loss = neural_script.compute_multitask_loss(out, labels, grades, bce, ce, label_known=known)
+    changed = grades.clone()
+    changed[:2, 0] = torch.tensor([2.0, 0.0])  # grades on the unlabelled rows must not matter
+    same = neural_script.compute_multitask_loss(out, labels, changed, bce, ce, label_known=known)
+    moved = grades.clone()
+    moved[2, 0] = 3.0  # a grade on a labelled row does
+    other = neural_script.compute_multitask_loss(out, labels, moved, bce, ce, label_known=known)
+
+    assert torch.equal(loss, same)
+    assert not torch.equal(loss, other)
+
+
 # --- 2. masking and the scaler ---------------------------------------------------------
 
 
@@ -460,6 +485,7 @@ def test_neural_script_runs_with_a_single_class_validation_target(tmp_path, monk
 
     assert (out_dir / f"valvular_{model}.pt").is_file()
     metrics = json.loads((out_dir / "metrics.json").read_text())
+    assert "zeros" in metrics["missing_modality_masking"]
     full = metrics["full_multimodal"]
     assert full[TARGETS[1]]["n_missing_label"] > 0
     assert full[TARGETS[0]]["n_auroc_replicates"] + full[TARGETS[0]]["n_auroc_discarded"] == 20
