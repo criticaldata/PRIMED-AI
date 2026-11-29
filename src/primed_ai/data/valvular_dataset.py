@@ -22,6 +22,8 @@ import pandas as pd
 import torch
 from torch.utils.data import DataLoader, Dataset
 
+from primed_ai.probes.valvular import label_arrays
+
 log = logging.getLogger(__name__)
 
 VALVULAR_TARGETS = [
@@ -37,30 +39,23 @@ VALVULAR_GRADES = [
 ]
 
 
-def _vector(v) -> np.ndarray | None:
-    """One float32 study vector, or None when the cell holds nothing usable.
+def embedding_array(value) -> np.ndarray:
+    """Float32 array for one manifest cell: ``(D,)`` per study or ``(N_clips, D)`` per clip.
 
-    A clip-level ``(n_clips, dim)`` cell is mean-pooled: nothing downstream of this loader
-    takes a clip mask, and pooled is what the Task A probes settled on (E12).
+    pyarrow hands a ``list<list<float>>`` cell back as an object array of per-clip arrays,
+    which ``np.asarray(..., dtype=float32)`` refuses.
     """
-    if v is None or (isinstance(v, float) and np.isnan(v)):
-        return None
-    arr = np.asarray(v)
-    if arr.size == 0:
-        return None
-    if arr.dtype == object:
-        # parquet hands list<list<float>> back as an array of per-clip arrays
-        arr = np.stack(arr)
-    arr = arr.astype(np.float32)
-    if arr.ndim == 2:
-        arr = arr.mean(axis=0)
-    return arr if arr.ndim == 1 and np.isfinite(arr).all() else None
+    if isinstance(value, np.ndarray) and value.dtype == object:
+        return np.stack([np.asarray(clip, dtype=np.float32) for clip in value])
+    # a copy: parquet cells come back read-only and torch.from_numpy shares memory
+    return np.array(value, dtype=np.float32)
 
 
 def paired_rows(df: pd.DataFrame) -> pd.DataFrame:
-    """Rows with a finite embedding in both modalities, parsed to study-level vectors.
+    """Rows with a finite embedding in both modalities; KeyError if a column is absent.
 
-    KeyError if an embedding column is absent.
+    Cells are returned as stored. A clip-level ``(N_clips, D)`` echo cell stays clip-level:
+    the neural probes take it with a padding mask and the linear script mean-pools it.
     """
     cols = ("echo_embedding", "ecg_embedding")
     missing = [c for c in cols if c not in df.columns]
@@ -69,10 +64,14 @@ def paired_rows(df: pd.DataFrame) -> pd.DataFrame:
         raise KeyError(
             f"{missing} not in the manifest; build it with scripts/build_valvular_manifest.py"
         )
-    df = df.copy()
-    for c in cols:
-        df[c] = [_vector(v) for v in df[c]]
-    keep = df[cols[0]].notna() & df[cols[1]].notna()
+
+    def usable(v) -> bool:
+        if v is None or (isinstance(v, float) and np.isnan(v)):
+            return False
+        arr = embedding_array(v)
+        return arr.size > 0 and bool(np.isfinite(arr).all())
+
+    keep = df[cols[0]].map(usable) & df[cols[1]].map(usable)
     if not keep.all():
         log.warning("dropping %d of %d rows without both embeddings", (~keep).sum(), len(df))
     return df[keep].reset_index(drop=True)
@@ -81,9 +80,11 @@ def paired_rows(df: pd.DataFrame) -> pd.DataFrame:
 @dataclass
 class ValvularBatch:
     subject_id: torch.Tensor
-    echo_emb: torch.Tensor  # (B, 1024) or (B, N_clips, 1024)
+    echo_emb: torch.Tensor  # (B, 1024) or (B, N_clips, 1024), zero-padded to the batch max
+    echo_mask: torch.Tensor | None  # (B, N_clips), True where padded; None for (B, 1024)
     ecg_emb: torch.Tensor  # (B, 768)
-    labels: torch.Tensor  # (B, 3) binary targets [AS, MR, TR]
+    labels: torch.Tensor  # (B, 3) binary targets [AS, MR, TR]; 0 where label_known is False
+    label_known: torch.Tensor  # (B, 3) False where the study has no label for that target
     grades: torch.Tensor  # (B, 3) ordinal severity grades [0..3]
     has_echo: torch.Tensor  # (B,) boolean mask
     has_ecg: torch.Tensor  # (B,) boolean mask
@@ -111,12 +112,22 @@ class ValvularMultimodalDataset(Dataset):
             )
         self.mask_modality = mask_modality
 
+        absent = [t for t in VALVULAR_TARGETS if t not in self.df.columns]
+        if absent:
+            # row.get(target, False) used to read an absent column as all-negative
+            raise KeyError(f"{absent} not in the manifest")
+        pairs = [label_arrays(self.df[t]) for t in VALVULAR_TARGETS]
+        self.labels = np.stack([y for y, _ in pairs], axis=1).astype(np.float32)
+        self.label_known = np.stack([known for _, known in pairs], axis=1)
+
     def __len__(self) -> int:
         return len(self.df)
 
     def __getitem__(self, idx: int) -> dict:
         row = self.df.iloc[idx]
-        echo_vec, ecg_vec = row["echo_embedding"], row["ecg_embedding"]
+        # __init__ refused rows without an embedding, so the only zero vectors are the masked ones
+        echo_vec = embedding_array(row["echo_embedding"])  # (D,) or (N_clips, D)
+        ecg_vec = embedding_array(row["ecg_embedding"])
         has_echo = has_ecg = True
 
         # Apply runtime missing modality dropout
@@ -127,15 +138,8 @@ class ValvularMultimodalDataset(Dataset):
             ecg_vec = np.zeros_like(ecg_vec)
             has_ecg = False
 
-        # Multi-task binary labels
-        labels = np.array(
-            [
-                float(bool(row.get("as_moderate_or_severe", False))),
-                float(bool(row.get("mr_moderate_or_severe", False))),
-                float(bool(row.get("tr_moderate_or_severe", False))),
-            ],
-            dtype=np.float32,
-        )
+        # Multi-task binary labels; a missing label is neither class (see label_known)
+        labels = self.labels[idx]
 
         # Multi-task ordinal grades (-1 if unassigned)
         grades = np.array(
@@ -151,21 +155,33 @@ class ValvularMultimodalDataset(Dataset):
             "subject_id": int(row.get("subject_id", 0)),
             "echo_emb": torch.from_numpy(echo_vec),
             "ecg_emb": torch.from_numpy(ecg_vec),
-            "labels": torch.from_numpy(labels),
+            "labels": torch.from_numpy(labels.copy()),
+            "label_known": torch.from_numpy(self.label_known[idx].copy()),
             "grades": torch.from_numpy(grades),
             "has_echo": has_echo,
             "has_ecg": has_ecg,
             "sex": str(row.get("sex", "UNKNOWN")),
-            "age": float(row.get("age", 0)) if pd.notna(row.get("age")) else 0.0,
+            # NaN, not 0: a missing age must not read as a newborn in an age-band audit
+            "age": float(row["age"]) if pd.notna(row.get("age")) else float("nan"),
             "race": str(row.get("race", "UNKNOWN")),
         }
 
 
 def collate_valvular_batch(items: Sequence[dict]) -> ValvularBatch:
     subject_ids = torch.tensor([item["subject_id"] for item in items], dtype=torch.int64)
-    echo_embs = torch.stack([item["echo_emb"] for item in items], dim=0)
+    echo_items = [item["echo_emb"] for item in items]
+    if all(e.ndim == 1 for e in echo_items):
+        echo_embs, echo_mask = torch.stack(echo_items, dim=0), None
+    else:
+        # Studies carry different clip counts: pad to the batch max and hand the pad
+        # positions on, True where padded, as probes.common.collate_tokens does for Task A.
+        clips = [e.unsqueeze(0) if e.ndim == 1 else e for e in echo_items]
+        lengths = torch.tensor([c.size(0) for c in clips])
+        echo_embs = torch.nn.utils.rnn.pad_sequence(clips, batch_first=True)
+        echo_mask = torch.arange(echo_embs.size(1))[None, :] >= lengths[:, None]
     ecg_embs = torch.stack([item["ecg_emb"] for item in items], dim=0)
     labels = torch.stack([item["labels"] for item in items], dim=0)
+    label_known = torch.stack([item["label_known"] for item in items], dim=0)
     grades = torch.stack([item["grades"] for item in items], dim=0)
     has_echo = torch.tensor([item["has_echo"] for item in items], dtype=torch.bool)
     has_ecg = torch.tensor([item["has_ecg"] for item in items], dtype=torch.bool)
@@ -179,8 +195,10 @@ def collate_valvular_batch(items: Sequence[dict]) -> ValvularBatch:
     return ValvularBatch(
         subject_id=subject_ids,
         echo_emb=echo_embs,
+        echo_mask=echo_mask,
         ecg_emb=ecg_embs,
         labels=labels,
+        label_known=label_known,
         grades=grades,
         has_echo=has_echo,
         has_ecg=has_ecg,

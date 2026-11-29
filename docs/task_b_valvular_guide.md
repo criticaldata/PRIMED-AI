@@ -72,10 +72,22 @@ manifest with a prevalence gate (#95).
 - The manifest joins embeddings on `subject_id`, not on the study (#95).
 - Loud-vs-silent is computed inline with fixed 0.5 / 0.35 thresholds and does not go
   through `primed_ai.failure` (#98).
-- Clip-level echo embeddings (`(n_clips, 1024)`) are mean-pooled to one vector per study
-  at load; no Task B probe takes clip tokens yet.
 - Rows without a usable embedding in both modalities are dropped at load, with the count
   logged. They are never zero-filled.
+
+### How the probes treat labels, masking and folds (#112)
+
+- A study with no label for a valve is neither positive nor negative for it. It is left
+  out of that target's fit, loss and metrics, and counted as `n_missing_label`.
+- The linear probes simulate a missing modality by zeroing its columns after the scaler,
+  which is the training mean. Zeroing the raw embedding reaches the model as `-mean / std`.
+- Inner CV for the linear probes is `StratifiedGroupKFold` on `subject_id`. With few
+  positive patients it uses fewer folds and logs it; with fewer than two it stops.
+- Bootstrap AUROC intervals report `n_auroc_replicates` and `n_auroc_discarded`.
+- Clip-level echo embeddings `(N_clips, 1024)` are padded per batch with an `echo_mask`
+  for the neural probes, and mean-pooled per study for the linear probes.
+- The neural script selects its checkpoint on the mean validation AUROC over the targets
+  that have both classes in validation, and bootstraps on the test split only.
 
 ---
 
@@ -113,5 +125,6 @@ python scripts/train_valvular_neural_probes.py --model cross_attn --epochs 25
 
 ### Run Unit Tests:
 ```bash
-pytest tests/test_valvular_probes.py tests/test_valvular_dataset.py tests/test_neural_valvular_probes.py
+pytest tests/test_valvular_probes.py tests/test_valvular_dataset.py \
+  tests/test_neural_valvular_probes.py tests/test_valvular_m14_fixes.py
 ```

@@ -29,11 +29,12 @@ import numpy as np
 import pandas as pd
 from joblib import dump
 
-from primed_ai.data.valvular_dataset import paired_rows
+from primed_ai.data.valvular_dataset import embedding_array, paired_rows
 from primed_ai.probes.valvular import (
     VALVULAR_TARGETS,
     MultiTargetValvularClassifier,
     auroc_safe,
+    label_arrays,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
@@ -41,12 +42,20 @@ log = logging.getLogger("train_valvular_probes")
 
 
 def load_embeddings(df: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
-    """Return (rows kept, ecg, echo) for rows with a finite embedding in both modalities."""
+    """Return (rows kept, ecg, echo) for rows with a finite embedding in both modalities.
+
+    A linear probe needs one vector per study, so clip-level echo embeddings
+    ``(N_clips, D)`` are mean-pooled over clips.
+    """
     df = paired_rows(df)
     if df.empty:
         raise SystemExit("no manifest row has both embeddings; check the subject_id join")
-    ecg = np.stack(df["ecg_embedding"].to_numpy()).astype(np.float32)
-    echo = np.stack(df["echo_embedding"].to_numpy()).astype(np.float32)
+    ecg = np.stack([embedding_array(v) for v in df["ecg_embedding"]])
+    echo_rows = [embedding_array(v) for v in df["echo_embedding"]]
+    if any(v.ndim == 2 for v in echo_rows):
+        log.info("clip-level echo embeddings: mean-pooling clips to one vector per study")
+        echo_rows = [v.mean(axis=0) if v.ndim == 2 else v for v in echo_rows]
+    echo = np.stack(echo_rows)
     return df, ecg, echo
 
 
@@ -62,14 +71,15 @@ def evaluate_fairness(test_df: pd.DataFrame, preds: dict[str, np.ndarray]) -> di
     fairness = {}
     for target, name in VALVULAR_TARGETS:
         target_res = {}
-        y = test_df[target].astype(bool).to_numpy()
+        y, known = label_arrays(test_df[target])
         score = preds[target]
-        overall_auc = auroc_safe(y, score)
+        overall_auc = auroc_safe(y[known], score[known])
         target_res["overall_auroc"] = round(overall_auc, 4)
 
         for strat_col, strat_name in [("sex", "Sex"), ("age_band", "Age Band"), ("race", "Race")]:
             strata = {}
-            for group_val, grp in test_df.groupby(strat_col):
+            # rows with no label for this target belong to neither class
+            for group_val, grp in test_df[known].groupby(strat_col):
                 if pd.isna(group_val) or group_val in ("UNKNOWN", "nan"):
                     continue
                 sub_idx = grp.index
@@ -87,6 +97,27 @@ def evaluate_fairness(test_df: pd.DataFrame, preds: dict[str, np.ndarray]) -> di
             target_res[strat_name] = strata
         fairness[target] = target_res
     return fairness
+
+
+def mfa_dropout_report(y_true, known, full_prob, drop_echo_prob, name: str) -> dict:
+    """Loud vs. silent misses induced by dropping echo, on rows that have a label."""
+    y_true, full_prob, drop_echo_prob = y_true[known], full_prob[known], drop_echo_prob[known]
+
+    was_correct = (full_prob >= 0.5) == y_true
+    now_wrong = (drop_echo_prob >= 0.5) != y_true
+    induced_critical = was_correct & now_wrong & y_true  # Missed positive case
+
+    silent_miss = induced_critical & (drop_echo_prob < 0.35)  # Confidently declared negative
+    loud_miss = induced_critical & (drop_echo_prob >= 0.35)  # Near threshold
+
+    return {
+        "target": name,
+        "test_positive_cases": int(y_true.sum()),
+        "induced_critical_misses_on_echo_drop": int(induced_critical.sum()),
+        "silent_misses": int(silent_miss.sum()),
+        "loud_misses": int(loud_miss.sum()),
+        "silent_miss_rate": round(float(silent_miss.sum() / max(1, induced_critical.sum())), 4),
+    }
 
 
 def main():
@@ -119,28 +150,31 @@ def main():
 
     y_dict_tr = {t: df.loc[tr_mask, t].to_numpy() for t, _ in VALVULAR_TARGETS}
     y_dict_te = {t: df.loc[te_mask, t].to_numpy() for t, _ in VALVULAR_TARGETS}
+    # inner CV folds are grouped by patient, as the outer split is
+    groups_tr = df.loc[tr_mask, "subject_id"].to_numpy()
+
+    def fit_probe(X: np.ndarray) -> MultiTargetValvularClassifier:
+        return MultiTargetValvularClassifier(seed=args.seed).fit(X[tr_mask], y_dict_tr, groups_tr)
 
     log.info("1. Training Multi-Target ECG-Only Probe...")
-    ecg_probe = MultiTargetValvularClassifier(seed=args.seed).fit(ecg_emb[tr_mask], y_dict_tr)
+    ecg_probe = fit_probe(ecg_emb)
     ecg_eval_te = ecg_probe.evaluate(ecg_emb[te_mask], y_dict_te)
 
     log.info("2. Training Multi-Target Echo-Only Probe...")
-    echo_probe = MultiTargetValvularClassifier(seed=args.seed).fit(echo_emb[tr_mask], y_dict_tr)
+    echo_probe = fit_probe(echo_emb)
     echo_eval_te = echo_probe.evaluate(echo_emb[te_mask], y_dict_te)
 
     log.info("3. Training Multi-Target Fused Multimodal Probe (Echo + ECG)...")
-    fused_probe = MultiTargetValvularClassifier(seed=args.seed).fit(fused_emb[tr_mask], y_dict_tr)
+    fused_probe = fit_probe(fused_emb)
     fused_eval_te = fused_probe.evaluate(fused_emb[te_mask], y_dict_te)
 
-    # Missing modality simulation
+    # Missing modality simulation: the dropped block is zeroed after the scaler, i.e. set
+    # to its training mean. Zeroing the raw embedding would reach the model as -mean/std.
     log.info("4. Evaluating Missing-Modality Robustness (Drop-Echo vs. Drop-ECG)...")
-    # Drop Echo (Zero out echo branch)
-    te_drop_echo = np.concatenate([np.zeros_like(echo_emb[te_mask]), ecg_emb[te_mask]], axis=1)
-    drop_echo_eval = fused_probe.evaluate(te_drop_echo, y_dict_te)
-
-    # Drop ECG (Zero out ECG branch)
-    te_drop_ecg = np.concatenate([echo_emb[te_mask], np.zeros_like(ecg_emb[te_mask])], axis=1)
-    drop_ecg_eval = fused_probe.evaluate(te_drop_ecg, y_dict_te)
+    echo_cols = np.arange(echo_emb.shape[1])
+    ecg_cols = np.arange(echo_emb.shape[1], fused_emb.shape[1])
+    drop_echo_eval = fused_probe.evaluate(fused_emb[te_mask], y_dict_te, masked_columns=echo_cols)
+    drop_ecg_eval = fused_probe.evaluate(fused_emb[te_mask], y_dict_te, masked_columns=ecg_cols)
 
     # Summary table
     table_rows = []
@@ -165,26 +199,14 @@ def main():
     test_df = df[te_mask].reset_index(drop=True)
 
     for target, name in VALVULAR_TARGETS:
-        y_true = test_df[target].astype(bool).to_numpy()
-        full_prob = fused_eval_te[target].probabilities
-        drop_echo_prob = drop_echo_eval[target].probabilities
-
-        # When Echo is dropped:
-        was_correct = (full_prob >= 0.5) == y_true
-        now_wrong = (drop_echo_prob >= 0.5) != y_true
-        induced_critical = was_correct & now_wrong & (y_true == 1)  # Missed positive case
-
-        silent_miss = induced_critical & (drop_echo_prob < 0.35)  # Confidently declared negative
-        loud_miss = induced_critical & (drop_echo_prob >= 0.35)  # Near threshold
-
-        mfa_report[target] = {
-            "target": name,
-            "test_positive_cases": int(y_true.sum()),
-            "induced_critical_misses_on_echo_drop": int(induced_critical.sum()),
-            "silent_misses": int(silent_miss.sum()),
-            "loud_misses": int(loud_miss.sum()),
-            "silent_miss_rate": round(float(silent_miss.sum() / max(1, induced_critical.sum())), 4),
-        }
+        y_true, known = label_arrays(test_df[target])
+        mfa_report[target] = mfa_dropout_report(
+            y_true,
+            known,
+            fused_eval_te[target].probabilities,
+            drop_echo_eval[target].probabilities,
+            name,
+        )
 
     with (out_dir / "mfa_dropout_report.json").open("w") as f:
         json.dump(mfa_report, f, indent=2)
@@ -202,6 +224,16 @@ def main():
         "n_train": int(tr_mask.sum()),
         "n_val": int(va_mask.sum()),
         "n_test": int(te_mask.sum()),
+        "missing_modality_masking": "standardized space (masked block set to its training mean)",
+        "inner_cv": {
+            "splitter": "StratifiedGroupKFold on subject_id",
+            "folds": {
+                "fused_multimodal": fused_probe.cv_folds_,
+                "ecg_only": ecg_probe.cv_folds_,
+                "echo_only": echo_probe.cv_folds_,
+            },
+        },
+        "n_train_rows_without_label": fused_probe.n_missing_label_,
         "fused_multimodal": {t: fused_eval_te[t].to_dict() for t, _ in VALVULAR_TARGETS},
         "ecg_only": {t: ecg_eval_te[t].to_dict() for t, _ in VALVULAR_TARGETS},
         "echo_only": {t: echo_eval_te[t].to_dict() for t, _ in VALVULAR_TARGETS},
