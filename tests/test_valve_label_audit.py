@@ -9,9 +9,11 @@ import pytest
 from audit_valve_labels import (
     GRADE_FIELDS,
     NUM_FIELDS,
+    PIVOT_FIELDS,
     TEXT_FIELDS,
     build_structured_sql,
     build_video_sql,
+    check_one_row_per_field,
     field_inventory,
     label_studies,
     tally,
@@ -28,7 +30,7 @@ def _studies(rows: list[dict]) -> pd.DataFrame:
     df["subject_id"] = [r.get("subject_id", i) for i, r in enumerate(rows)]
     for f in GRADE_FIELDS + TEXT_FIELDS:
         df[f] = df[f].astype(object)
-    for f in GRADE_FIELDS:
+    for f in PIVOT_FIELDS:
         df[f"row_{f}"] = 1
     return df
 
@@ -59,17 +61,44 @@ def test_blank_grade_falls_back_to_doppler_on_native_valves():
                 {},  # nothing recorded
                 {"av_pk_vel": 4.0, "av_leaflets": "Bioprosthesis"},  # prosthesis
                 {"av_pk_vel": 4.0, "avr_structure1": "Well seated"},  # prosthesis
-                {"aortic_stenosis": "Present - not quantified", "av_area_continuity": 1.2},
                 {"av_pk_vel": 0.0, "av_mean_grad": 25.0},  # zero velocity = not recorded
                 {"av_pk_vel": 55.0},  # out of range = not recorded
             ]
         )
     )
     assert df["as_grade"].isna().all()
-    expected = [1.0, 0.0, np.nan, np.nan, np.nan, 1.0, 1.0, np.nan]
+    expected = [1.0, 0.0, np.nan, np.nan, np.nan, 1.0, np.nan]
     np.testing.assert_array_equal(df["as_rule"].to_numpy(), np.array(expected))
     # the comparison convention reads every blank as negative
     assert (df["as_blank_neg"] == 0.0).all()
+
+
+def test_ungraded_stenosis_stays_missing_whatever_was_measured():
+    """The lab saw stenosis or could not exclude it; a low velocity is not a negative."""
+    df = label_studies(
+        _studies(
+            [
+                {"aortic_stenosis": "Present - not quantified", "av_pk_vel": 1.8},
+                {"aortic_stenosis": "Cannot exclude", "av_pk_vel": 2.0, "av_mean_grad": 8.0},
+                {"aortic_stenosis": "Present - not quantified", "av_area_continuity": 1.2},
+                {"aortic_stenosis": "Cannot exclude"},
+            ]
+        )
+    )
+    assert df["as_grade"].isna().all()
+    assert df["as_rule"].isna().all()
+    assert tally(df)["aortic_stenosis"]["n_ungraded_present"] == 4
+    assert tally(df)["aortic_stenosis"]["grade_then_doppler_rule_mod_or_greater"]["n_labelled"] == 0
+
+
+def test_two_rows_for_one_field_stop_the_audit():
+    df = _studies([{"aortic_stenosis": "Severe (<1.0cm2)"}, {"av_pk_vel": 3.2}, {}])
+    check_one_row_per_field(df)  # one row each: passes
+
+    df.loc[0, "row_aortic_stenosis"] = 2  # e.g. "Mild" and "Severe": MAX() would keep "Severe"
+    df.loc[1, "row_av_pk_vel"] = 3
+    with pytest.raises(ValueError, match="aortic_stenosis.*av_pk_vel"):
+        check_one_row_per_field(df)
 
 
 def test_regurgitation_grades_and_ungraded_values():
@@ -152,6 +181,10 @@ def test_sql_is_study_level_and_tte_only():
     assert "physionet-data.mimiciv_echo.structured_measurement" in structured
     video = build_video_sql()
     assert "PARTITION BY study_id" in video
+    # a row with no measurement link sorts last, so it cannot win the per-study pick
+    assert "ORDER BY measurement_id IS NULL, measurement_id" in video
+    for field in PIVOT_FIELDS:
+        assert f"AS row_{field}" in structured
     assert "physionet-data.mimiciv_echo.echo_study_list" in video
 
 

@@ -70,6 +70,8 @@ NUMERIC_UNITS = {
     "mv_mean_grad": "mm Hg",
 }
 NUM_FIELDS = list(NUMERIC_UNITS)
+# Every field the structured query pivots to one column per study.
+PIVOT_FIELDS = GRADE_FIELDS + TEXT_FIELDS + NUM_FIELDS
 
 # --- Label rules, one label per echo study ----------------------------------
 # The grades are the echo lab's own vocabulary. The lists cover every value present in TTE
@@ -173,7 +175,7 @@ def build_structured_sql() -> str:
         f"MAX(IF(measurement='{m}', NULLIF(TRIM(result), ''), NULL)) AS {m}"
         for m in GRADE_FIELDS + TEXT_FIELDS
     )
-    rows = ",\n    ".join(f"COUNTIF(measurement='{m}') AS row_{m}" for m in GRADE_FIELDS)
+    rows = ",\n    ".join(f"COUNTIF(measurement='{m}') AS row_{m}" for m in PIVOT_FIELDS)
     numeric = ",\n    ".join(
         f"MAX(IF(measurement='{m}', SAFE_CAST(TRIM(result) AS FLOAT64), NULL)) AS {m}"
         for m in NUM_FIELDS
@@ -216,7 +218,10 @@ def build_video_sql() -> str:
 WITH base AS (
   SELECT subject_id, study_id, study_datetime, measurement_id, note_id
   FROM `{ECHO_STUDY_LIST}`
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY study_id ORDER BY measurement_id) = 1
+  -- NULLs sort first in BigQuery: without the IS NULL key an unlinked row would win.
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY study_id ORDER BY measurement_id IS NULL, measurement_id
+  ) = 1
 ),
 near AS (
   SELECT b.study_id,
@@ -242,6 +247,23 @@ FROM base b
 LEFT JOIN near USING (study_id)
 LEFT JOIN adm USING (study_id)
 """
+
+
+def check_one_row_per_field(w: pd.DataFrame) -> None:
+    """Stop if a study has two rows for a pivoted field.
+
+    The pivot takes ``MAX(IF(measurement=..., result))``. With two rows for one field that
+    keeps the larger string or number without saying so ("Severe" sorts after "Mild"), so
+    the labels are only as good as this check.
+    """
+    repeated = {
+        f: int((w[f"row_{f}"] > 1).sum()) for f in PIVOT_FIELDS if (w[f"row_{f}"] > 1).any()
+    }
+    if repeated:
+        raise ValueError(
+            f"studies with more than one row for a field (field: n studies): {repeated}; "
+            "MAX() would pick one silently"
+        )
 
 
 def label_studies(df: pd.DataFrame) -> pd.DataFrame:
@@ -281,9 +303,12 @@ def label_studies(df: pd.DataFrame) -> pd.DataFrame:
     df["av_prosthesis"] = df["av_leaflets"].isin(AV_PROSTHESIS) | df["avr_structure1"].notna()
     df["mv_device"] = df["mv_leaflets"].isin(MV_DEVICE) | df["mvr_structure1"].notna()
 
-    # The grade decides where one is recorded. Otherwise the measurements decide, on native
-    # valves only. No grade and no measurement leaves the study unlabelled.
-    by_measure = (df["as_grade"].isna() & df["as_any_measure"] & ~df["av_prosthesis"]).to_numpy()
+    # The grade decides where one is recorded. A blank grade leaves it to the measurements,
+    # on native valves only. "Present - not quantified" and "Cannot exclude" stay unlabelled:
+    # the lab saw or could not rule out stenosis, and a velocity under the threshold must not
+    # turn that into a negative. No grade and no measurement is unlabelled too.
+    blank = df["aortic_stenosis"].isna()
+    by_measure = (blank & df["as_any_measure"] & ~df["av_prosthesis"]).to_numpy()
     rule = df["as_grade"].to_numpy(dtype=float).copy()
     rule[by_measure] = any_met[by_measure].astype(float)
     df["as_rule"] = rule
@@ -326,6 +351,7 @@ def tally(d: pd.DataFrame, unit: str = "studies") -> dict:
         "pct_av_mean_gradient_recorded": _pct(d["av_mean_grad"].notna()),
         "pct_av_area_recorded": _pct(d["av_area_continuity"].notna()),
         "pct_any_of_three_measures_recorded": _pct(d["as_any_measure"]),
+        "n_ungraded_present": int(d["aortic_stenosis"].isin(AS_UNGRADED).sum()),
         "n_aortic_prosthesis": int(d["av_prosthesis"].sum()),
     }
     out["mitral_regurgitation"] = {
@@ -398,18 +424,24 @@ def field_inventory(w: pd.DataFrame) -> dict:
 
 def label_rules() -> dict:
     return {
-        "unit": "one label per echo study (measurement_id); each field has at most one row per study",
+        "unit": (
+            "one label per echo study (measurement_id); the audit stops if any field has "
+            "more than one row in a study"
+        ),
         "aortic_stenosis": {
             "positive_grades": AS_POS,
             "severe_grades": AS_SEVERE,
             "negative_grades": AS_NEG,
             "ungraded_treated_as_missing": AS_UNGRADED,
-            "doppler_rule_when_grade_blank_or_ungraded": {
+            "doppler_rule_when_grade_blank": {
                 field: f"{op} {threshold} (0 or outside {list(rng)} = not recorded)"
                 for field, (op, threshold, rng) in AS_CRITERIA.items()
             },
             "doppler_rule_not_applied_to": "prosthetic aortic valves (leaflet field or AVR structure)",
-            "not_labelable": "no grade and none of the three measurements recorded",
+            "not_labelable": (
+                "an ungraded grade, whatever was measured; or a blank grade with none of the "
+                "three measurements recorded"
+            ),
         },
         "mitral_regurgitation": {
             "positive_grades": MR_POS,
@@ -443,9 +475,11 @@ def run_audit(client, maximum_bytes_billed: int = DEFAULT_MAX_BYTES_BILLED) -> d
         return client.query(sql, job_config=job_config).to_dataframe()
 
     # Every TTE in structured_measurement, video or not.
-    w = label_studies(fetch("structured_tte", build_structured_sql()))
+    w = fetch("structured_tte", build_structured_sql())
     if not w["measurement_id"].is_unique:
         raise SystemExit("structured query returned more than one row per study")
+    check_one_row_per_field(w)
+    w = label_studies(w)
     gap_h = w["abs_gap_s"] / 3600.0
     structured = {
         "all_tte": tally(w),
@@ -472,6 +506,9 @@ def run_audit(client, maximum_bytes_billed: int = DEFAULT_MAX_BYTES_BILLED) -> d
             "n_subjects": int(v["subject_id"].nunique()),
             "n_with_measurement_id": int(v["measurement_id"].notna().sum()),
             "n_distinct_measurement_ids": int(v["measurement_id"].nunique()),
+            "n_studies_sharing_a_measurement_id": int(
+                v["measurement_id"].dropna().duplicated(keep=False).sum()
+            ),
             "n_linked_to_structured_tte": int(len(linked)),
             "n_with_report_note_id": int(v["has_note"].sum()),
             "n_subjects_with_report_note_id": int(v.loc[v["has_note"], "subject_id"].nunique()),
@@ -526,6 +563,12 @@ def run_audit(client, maximum_bytes_billed: int = DEFAULT_MAX_BYTES_BILLED) -> d
             "nearest ECG of the same patient; video-universe windows use study_datetime, as "
             "build_cohort.py does.",
             "Video-universe windows beyond the paired cohort do not require a point LVEF.",
+            "Video studies that share a measurement_id each carry that study's labels, so "
+            "those labels are counted once per video study.",
+            "min and max in the field inventory are single-study values; every other number "
+            "is a count, a share or a quantile.",
+            "The aortic stenosis Doppler rule mostly adds negatives, and most of them rest "
+            "on peak velocity alone, which misses low-flow low-gradient stenosis.",
             "The live +/-24 h rebuild returns 1,180 rows; the corrected local manifest has "
             "1,184 (D07 release drift).",
         ],
