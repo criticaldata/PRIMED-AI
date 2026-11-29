@@ -10,7 +10,13 @@ Public API:
 
 from __future__ import annotations
 
-from .core import CATEGORIES, FailureReport, analyze_modality_failure, classify_taxonomy
+from .core import (
+    CATEGORIES,
+    FailureReport,
+    UnsupportedSubset,
+    analyze_modality_failure,
+    classify_taxonomy,
+)
 from .demo import (
     make_synthetic_modalities,
     make_synthetic_multimodal,
@@ -24,6 +30,7 @@ __all__ = [
     "classify_taxonomy",
     "FailureReport",
     "CATEGORIES",
+    "UnsupportedSubset",
     "make_synthetic_multimodal",
     "make_synthetic_modalities",
     "masked_mlp_predict_fn",

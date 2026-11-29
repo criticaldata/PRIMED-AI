@@ -29,6 +29,16 @@ import numpy as np
 
 PredictFn = Callable[[frozenset], np.ndarray]
 CATEGORIES = ("correct", "imprecise", "critical")
+SHAPLEY_MAX_MODALITIES = 8
+
+
+class UnsupportedSubset(KeyError):
+    """Raised by a ``predict_fn`` that has no prediction for a modality subset.
+
+    Saved-prediction predictors only cover the conditions that were scored. The harness
+    drops Shapley and keeps everything else when the missing subset is one only Shapley
+    needs; any other exception from ``predict_fn`` is a bug and propagates.
+    """
 
 
 def _abs_err(pred: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -129,8 +139,11 @@ def analyze_modality_failure(
     # Exact Shapley attribution needs every coalition, the empty set (all branches
     # masked) included. 2^N calls are cheap at the N this harness sees; past the cap
     # we keep leave-one-out attribution only rather than blow up predict_fn calls.
-    shapley_ok = len(modalities) <= 8
-    if shapley_ok:
+    required = set(needed)
+    shapley_skipped = None
+    if len(modalities) > SHAPLEY_MAX_MODALITIES:
+        shapley_skipped = f"more than {SHAPLEY_MAX_MODALITIES} modalities"
+    else:
         for k in range(len(modalities) + 1):
             for combo in combinations(modalities, k):
                 needed.add(frozenset(combo))
@@ -138,11 +151,11 @@ def analyze_modality_failure(
     for s in needed:
         try:
             preds[s] = np.asarray(predict_fn(s), dtype=float)
-        except Exception:
-            if s:
+        except UnsupportedSubset:
+            if s in required:
                 raise
-            # predict_fn that cannot mask everything: drop Shapley, keep the rest
-            shapley_ok = False
+            # a coalition only Shapley asks for: drop Shapley, keep the rest of the report
+            shapley_skipped = f"predict_fn has no prediction for the subset {sorted(s)}"
     full = preds[allm]
     err_full = _abs_err(full, y)
 
@@ -180,7 +193,7 @@ def analyze_modality_failure(
     # is error the modality removes. Unlike leave-one-out, two redundant modalities
     # split the credit instead of both reading as worthless.
     shapley = None
-    if shapley_ok:
+    if shapley_skipped is None:
         mae_of = {s: float(_abs_err(p, y).mean()) for s, p in preds.items()}
         nm = len(modalities)
         shapley = {}
@@ -199,7 +212,8 @@ def analyze_modality_failure(
         "full_mae": round(float(err_full.mean()), 4),
         "solo_mae": solo_mae,
         "marginal_value": marginal_value,  # how much each modality is worth (LOO)
-        "shapley_value": shapley,  # coalition-fair attribution; None past the subset cap
+        "shapley_value": shapley,  # coalition-fair attribution; None when skipped
+        "shapley_skipped": shapley_skipped,  # why, when shapley_value is None
         "fusion_gain_vs_best_solo": round(best_solo - float(err_full.mean()), 4),
         "per_example_winners": winners,  # which modality "wins" overall
         "matrix": {"modalities": modalities, "values": matrix},
