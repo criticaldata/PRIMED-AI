@@ -281,3 +281,51 @@ def test_load_kfold_metadata_rejects_stale_fold_manifest(tmp_path):
 
     with pytest.raises(ValueError, match="Fold 0 manifest hash mismatch"):
         kfold_cv.load_kfold_metadata(metadata_path, n_folds=1, folds_dir=folds_dir)
+
+
+def _fold_with_counts(fold_idx, ef40_val, as_val):
+    return {
+        "fold": fold_idx,
+        "ef_le_40_counts": {"val": ef40_val},
+        "binary_target_counts": {
+            "ef_le_40": {"val": {"n_positive": ef40_val}},
+            "as_mod_sev": {"val": {"n_positive": as_val}},
+        },
+    }
+
+
+def test_preflight_checks_every_requested_target():
+    metadata = {0: _fold_with_counts(0, 20, 4), 1: _fold_with_counts(1, 20, 11)}
+
+    # Default target only looks at EF<=40, which passes.
+    kfold_cv.check_validation_prevalence(
+        metadata, min_val_positives=10, allow_low_val_positives=False
+    )
+
+    with pytest.raises(ValueError, match=r"as_mod_sev \(fold 0: 4\)"):
+        kfold_cv.check_validation_prevalence(
+            metadata,
+            min_val_positives=10,
+            allow_low_val_positives=False,
+            targets=["ef_le_40", "as_mod_sev"],
+        )
+
+    with pytest.warns(UserWarning, match="as_mod_sev"):
+        kfold_cv.check_validation_prevalence(
+            metadata,
+            min_val_positives=10,
+            allow_low_val_positives=True,
+            targets=["as_mod_sev"],
+        )
+
+
+def test_preflight_rejects_target_missing_from_metadata():
+    metadata = {0: {"fold": 0, "ef_le_40_counts": {"val": 20}}}
+
+    with pytest.raises(ValueError, match="missing validation counts"):
+        kfold_cv.check_validation_prevalence(
+            metadata,
+            min_val_positives=10,
+            allow_low_val_positives=False,
+            targets=["mr_mod_sev"],
+        )
