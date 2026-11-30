@@ -108,9 +108,10 @@ TR_NEG = ("Trivial", "Physiologic", "Mild [1+]", "Mild-mod [1-2+]")
 TR_UNGRADED = ("Present, can't qualify",)
 
 # The aortic stenosis grade is blank in most studies while the Doppler values are not. Where
-# the grade is blank or ungraded, a native valve is labelled from the measurements: positive
-# if any criterion holds (the lower bounds of moderate stenosis). field -> (comparison,
-# threshold, accepted range); a value of 0 or outside the range counts as not recorded.
+# the grade is blank (not where it is ungraded: those stay unlabelled), a native valve is
+# labelled from the measurements: positive if any criterion holds (the lower bounds of
+# moderate stenosis). field -> (comparison, threshold, accepted range); a value of 0 or
+# outside the range counts as not recorded.
 AS_CRITERIA = {
     "av_pk_vel": (">=", 3.0, (0.0, 7.0)),
     "av_mean_grad": (">=", 20.0, (0.0, 150.0)),
