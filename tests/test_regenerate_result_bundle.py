@@ -107,3 +107,81 @@ def test_bundle_provenance_check(tmp_path):
         "old.json: still names the legacy manifest",
         "other.json: does not name manifest aaaaaaaa…",
     ]
+
+
+ROOT = "c" * 64
+
+
+def _kfold_files(out: Path, *, input_sha256: str = ROOT, pointer: str | None = None) -> None:
+    """Fixtures shaped like the #86 docs/results/kfold_*.json files."""
+    folds = [
+        {
+            "fold": i,
+            "manifest_path": f"data/processed/kfold/fold_{i}.parquet",
+            "manifest_sha256": f"{i}" * 64,
+        }
+        for i in range(5)
+    ]
+    kfold_manifest = out / "kfold_manifest.json"
+    kfold_manifest.write_text(
+        json.dumps(
+            {"task": "E13_patient_level_kfold", "input_sha256": input_sha256, "folds": folds}
+        )
+    )
+    (out / "kfold_results.json").write_text(
+        json.dumps(
+            {
+                "n_folds": 5,
+                "provenance": {
+                    "kfold_manifest_path": "docs/results/kfold_manifest.json",
+                    "kfold_manifest_sha256": pointer or sha256_file(kfold_manifest),
+                    "folds": folds,
+                },
+            }
+        )
+    )
+
+
+def test_per_fold_hashes_alone_never_name_the_root(tmp_path):
+    _kfold_files(tmp_path)
+    results = json.loads((tmp_path / "kfold_results.json").read_text())
+    assert ROOT not in rrb._hash_values(results)
+
+
+def test_kfold_files_trace_to_the_root_manifest(tmp_path):
+    _kfold_files(tmp_path)
+    (tmp_path / "cohort_sensitivity.json").write_text(json.dumps({"rows": 1180}))
+    assert rrb.check_bundle_provenance(tmp_path, ROOT) == []
+    how = {name: text for name, _, text in rrb.provenance_report(tmp_path, ROOT)}
+    assert how["kfold_manifest.json"].startswith("traced: input_sha256")
+    assert how["kfold_results.json"] == "traced: via kfold_manifest.json to cccccccc…"
+    assert how["cohort_sensitivity.json"].startswith("exempt: BigQuery")
+
+
+def test_kfold_manifest_from_another_root_fails_both_files(tmp_path):
+    _kfold_files(tmp_path, input_sha256="d" * 64)
+    assert rrb.check_bundle_provenance(tmp_path, ROOT) == [
+        "kfold_manifest.json: input_sha256 is dddddddd…, not manifest cccccccc…",
+        "kfold_results.json: traced to kfold_manifest.json, which does not trace to the manifest",
+    ]
+
+
+def test_kfold_results_pointer_must_match_the_sibling_file(tmp_path):
+    _kfold_files(tmp_path, pointer="e" * 64)
+    assert rrb.check_bundle_provenance(tmp_path, ROOT) == [
+        "kfold_results.json: provenance.kfold_manifest_sha256 does not match kfold_manifest.json"
+    ]
+
+
+def test_kfold_results_without_its_manifest_cannot_be_traced(tmp_path):
+    _kfold_files(tmp_path)
+    (tmp_path / "kfold_manifest.json").unlink()
+    assert rrb.check_bundle_provenance(tmp_path, ROOT) == [
+        f"kfold_results.json: cannot trace: kfold_manifest.json is not in {tmp_path}"
+    ]
+
+
+def test_kfold_file_naming_the_legacy_manifest_still_fails(tmp_path):
+    _kfold_files(tmp_path, input_sha256=rrb.LEGACY_MANIFEST_SHA256)
+    problems = rrb.check_bundle_provenance(tmp_path, ROOT)
+    assert problems[0] == "kfold_manifest.json: still names the legacy manifest"
