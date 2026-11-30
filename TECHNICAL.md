@@ -103,7 +103,7 @@ Both models run in inference mode only. Weights are frozen; gradients do not flo
 | Input | Echo video (DICOM → MP4) |
 | Output | 1024-dim mean-pooled embedding per study (ViT-L) |
 | Weights | **Available** on ORCD — see [`docs/embeddings.md §3`](docs/embeddings.md#3-model-weights) |
-| Primary checkpoint | `vjepa21_vitl_mimic_pt117.pt` (ViT-L, 117-epoch MIMIC fine-tune) |
+| Primary checkpoint | `vjepa2.1-vitl-mimic-pt-100` (ViT-L MIMIC fine-tune; the embeddings variant behind every reported result, see [`docs/echo_hubert_loader.md`](docs/echo_hubert_loader.md)) |
 | Config | [`configs/encoder/echojepa.yaml`](configs/encoder/echojepa.yaml) |
 | Reference | arXiv:2602.02603 |
 

@@ -178,9 +178,16 @@ substrate it is instantiated on.
 
 The canonical pooled rerun is done — probe training and every deployment analysis run on a
 laptop CPU in about 90 seconds total, no GPU (see [TECHNICAL.md §9](./TECHNICAL.md#9-compute-and-infrastructure)).
-Still open: rebuilding the manifest with clip-level echo tokens (needs the gated HF shards),
-token-level ECG re-extraction (#72), and the cohort-expansion decision (#62) — the first two
-gate real cross-modal attention, the last gates statistical power.
+Three earlier open questions are now closed. The clip-level echo ablation (#77, #88) kept
+pooled embeddings canonical, because clip-16 tokens made attention spread non-degenerate but
+did not improve validation MAE. Token-level ECG (#72) would need a GPU re-extraction from
+waveforms, since no pre-pooling hidden states are on disk. The cohort decision (#62, #90)
+kept nearest-ECG ±24 h as the canonical pairing, with ±48 h and same-admission as named
+sensitivity cohorts only.
+
+Still open: the single-split bundle in [docs/results/](./docs/results/) predates the
+corrected 1,184-row manifest (#75) and is being regenerated (#111), and the patient-level
+five-fold run (#78) is in review in #86.
 
 ---
 
