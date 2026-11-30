@@ -56,6 +56,11 @@ same-admission sensitivity cohorts, frozen-embedding coverage, query-cost estima
 the fixed pairing decision, and the four-row live-source drift relative to the corrected
 1,184-row local manifest. It contains no patient- or study-level identifiers.
 
+Generator: `scripts/export_cohort_sensitivity.py` (added in #110, after publication). Pass
+`--run-date 2026-09-21 --check docs/results/cohort_sensitivity.json` to confirm a rerun
+reproduces the file; it exits non-zero and lists every differing field otherwise. The live
+tables may have moved since 2026-09-21, so a mismatch can be source drift.
+
 ## Echo pooling ablation
 
 `pooling_ablation.json` is the aggregate-only E12 (#77) comparison of the pooled echo
@@ -63,3 +68,9 @@ manifest against a controlled clip-16 manifest. It records validation metrics, r
 attention spread, manifest/checkpoint hashes, and the decision to keep pooled embeddings
 canonical. Local manifests, checkpoints, run metadata, and per-example outputs remain
 gitignored.
+
+Generator: `scripts/export_pooling_ablation.py` (added in #110, after publication), which
+reads the two `train_probes.py` run directories and re-measures attention from the fused
+checkpoints. Use `--check docs/results/pooling_ablation.json` as above. Two definitions
+were not recorded at publication (the p95 percentile method and the attention standard
+deviation's ddof), so a mismatch on exactly those fields means the definition differs.
