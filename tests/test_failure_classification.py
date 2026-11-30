@@ -81,10 +81,65 @@ def test_threshold_needs_both_classes_on_validation():
 def test_gate_taxonomy_on_the_decision():
     y = np.array([1, 1, 0, 0, 1])
     p = np.array([0.9, 0.3, 0.05, 0.6, 0.1])
-    cats = classify_gate_taxonomy(y, p, threshold=0.2, tolerance=0.5)
-    # 0.9 pos: right, close. 0.3 pos: right decision (>=0.2) but leans negative -> imprecise.
-    # 0.05 neg: right. 0.6 neg: false alarm. 0.1 pos: missed disease.
+    cats = classify_gate_taxonomy(y, p, threshold=0.2, precision_margin=1.0)
+    # logit(0.2) = -1.39. 0.9 pos: 3.6 logits past -> correct. 0.3 pos: right decision but
+    # only 0.54 logits past -> imprecise. 0.05 neg: 1.56 logits below -> correct.
+    # 0.6 neg: false alarm. 0.1 pos: missed disease.
     assert list(cats) == ["correct", "imprecise", "correct", "critical", "critical"]
+
+
+def test_precision_is_measured_from_the_threshold_not_the_label():
+    # Low-prevalence threshold. A positive at p = 0.3 is 1.35 logits past t = 0.1 -> correct
+    # (it is not "imprecise" for being far from 1). A negative at p = 0.08 is only 0.25
+    # logits below t -> imprecise (it is not "correct" for being close to 0).
+    cats = classify_gate_taxonomy(
+        np.array([1, 0]), np.array([0.3, 0.08]), threshold=0.1, precision_margin=1.0
+    )
+    assert list(cats) == ["correct", "imprecise"]
+
+
+def test_precision_rule_is_symmetric_between_classes():
+    # Mirroring label, probability and threshold (y -> 1-y, p -> 1-p, t -> 1-t) leaves the
+    # logit distance unchanged, so every category must be unchanged too.
+    rng = np.random.default_rng(3)
+    y = rng.random(500) < 0.3
+    p = rng.uniform(0.01, 0.99, 500)
+    t = 0.137  # no ties with p, so the mirrored decision is the exact complement
+    a = classify_gate_taxonomy(y, p, threshold=t, precision_margin=1.0)
+    b = classify_gate_taxonomy(~y, 1.0 - p, threshold=1.0 - t, precision_margin=1.0)
+    assert list(a) == list(b)
+
+
+def test_calibrated_low_prevalence_positives_are_not_systematically_imprecise():
+    # Calibrated probabilities at ~13% prevalence, Youden threshold. A rule measured from the
+    # 0/1 label (|p - y| > 0.5) marks most right-call positives imprecise (76% here) and no
+    # right-call negative (0%). Measured from the threshold, both land near 37%.
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal(4000)
+    p = 1.0 / (1.0 + np.exp(-(-2.6 + 1.5 * x)))
+    y = rng.random(4000) < p
+    t = choose_operating_threshold(y, p).threshold
+    cats = classify_gate_taxonomy(y, p, threshold=t, precision_margin=1.0)
+    tp, tn = (p >= t) & y, (p < t) & ~y
+    tp_rate = float(np.mean(cats[tp] == "imprecise"))
+    tn_rate = float(np.mean(cats[tn] == "imprecise"))
+    assert 0.1 < tp_rate < 0.7
+    assert 0.1 < tn_rate < 0.7
+    assert abs(tp_rate - tn_rate) < 0.2
+
+
+def test_report_records_precision_margin_on_the_logit_scale():
+    y, f, op, _ = planted_dropout_case()
+    d = analyze_classification_failure(
+        ["echo", "ecg"], y, f, operating_threshold=op, precision_margin=0.5
+    ).to_dict()
+    assert d["precision_margin"] == 0.5
+    assert d["precision_margin_scale"] == "logit"
+    assert "tolerance" not in d
+    with pytest.raises(ValueError, match="precision_margin"):
+        analyze_classification_failure(
+            ["echo", "ecg"], y, f, operating_threshold=op, precision_margin=-1.0
+        )
 
 
 def test_proper_scores():
