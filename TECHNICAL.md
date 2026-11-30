@@ -282,7 +282,11 @@ naming its producer, and the exported bundle names the file after it
 gives the same three views, defined on the probability:
 
 - *Taxonomy* on the decision `p >= t`: `critical` (split into missed disease and false alarm),
-  `imprecise` (right decision, `|p − y| > tolerance`), `correct`.
+  `imprecise` (right decision, but within `precision_margin` **logits** of `t`; default 1.0),
+  `correct` (right decision, at least that far from `t`). The distance is measured from the
+  operating threshold, not from the 0/1 label, so both classes are judged the same way. A
+  `|p − y|` rule would, at low prevalence, mark most calibrated true positives imprecise and
+  almost no negative.
 - *Complementarity* on the Brier score in place of MAE; log loss is reported beside it.
 - *Loud vs. silent*: a newly wrong decision is silent if the degraded probability sits at
   least `confidence_margin` **logits** past `t` (default 1.0), else loud, counted separately

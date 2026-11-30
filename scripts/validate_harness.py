@@ -6,7 +6,9 @@
     the modality-specific silent-failure asymmetry across seeds?
 (2) N-modality generality (echo/ECG/labs): does it produce a genuine 3x3 complementarity matrix?
 (3) Classification mode (binary gate scored as a probability, E16): with a Youden threshold
-    chosen on validation, does it recover the same planted echo-dominance across seeds?
+    chosen on validation, does it recover the same planted echo-dominance across seeds? It also
+    reports, per class, the share of right decisions within the 1-logit precision margin of the
+    threshold, so the symmetry of the imprecise rule can be read off the output.
 """
 
 from __future__ import annotations

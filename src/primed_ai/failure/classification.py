@@ -558,6 +558,18 @@ def planted_dropout_case(threshold: float = 0.2, margin: float = 1.0):
     return labels, predict_proba_fn, op, expected
 
 
+def _imprecise_share_by_class(y, p, threshold: float, precision_margin: float = 1.0) -> dict:
+    """Share of right decisions that are ``imprecise``, separately for each class."""
+    y = np.asarray(y).astype(bool)
+    p = np.asarray(p, dtype=float)
+    cats = classify_gate_taxonomy(y, p, threshold=threshold, precision_margin=precision_margin)
+    right_pos = (p >= threshold) & y
+    right_neg = (p < threshold) & ~y
+    pos = float(np.mean(cats[right_pos] == "imprecise")) if right_pos.any() else 0.0
+    neg = float(np.mean(cats[right_neg] == "imprecise")) if right_neg.any() else 0.0
+    return {"imprecise_share_right_positives": pos, "imprecise_share_right_negatives": neg}
+
+
 def validate_planted_classification(seeds: int = 12) -> dict:
     """Multi-seed recovery check for the classification mode on planted data.
 
@@ -598,6 +610,7 @@ def validate_planted_classification(seeds: int = 12) -> dict:
                 >= d["dropout"]["drop_ecg"]["induced_critical"],
                 "fusion_beats_best_solo": c["fusion_gain_vs_best_solo"] >= 0,
                 "silent_rate_drop_echo": d["dropout"]["drop_echo"]["silent_rate"],
+                **_imprecise_share_by_class(y[test], p_full[test], op.threshold),
             }
         )
 
@@ -620,4 +633,16 @@ def validate_planted_classification(seeds: int = 12) -> dict:
         "drop_echo_induces_more_frac": frac("drop_echo_induces_more"),
         "fusion_beats_best_solo_frac": frac("fusion_beats_best_solo"),
         "silent_rate_drop_echo_mean": round(float(np.mean(rates)), 4) if rates else None,
+        "precision_margin": 1.0,
+        "confidence_margin": 1.0,
+        "margin_scale": "logit",
+        # Share of right decisions that are ``imprecise``, per class, averaged over seeds.
+        # With the logit rule the two should be comparable; a |p - y| rule would push the
+        # positive share up and the negative share to ~0 at this prevalence.
+        "imprecise_share_right_positives_mean": round(
+            float(np.mean([r["imprecise_share_right_positives"] for r in rec])), 4
+        ),
+        "imprecise_share_right_negatives_mean": round(
+            float(np.mean([r["imprecise_share_right_negatives"] for r in rec])), 4
+        ),
     }
