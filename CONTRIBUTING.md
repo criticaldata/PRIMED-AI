@@ -36,7 +36,7 @@ versioned here. To rerun anything end to end you need all of:
 |---|---|
 | PhysioNet credentialing + signed DUAs | [MIMIC-IV-Echo](https://physionet.org/content/mimic-iv-echo/0.1/), [MIMIC-IV-ECG](https://physionet.org/content/mimic-iv-ecg/1.0/), [MIMIC-IV](https://physionet.org/content/mimic-iv/3.1/) |
 | Echo embeddings | [MITCriticalData/mimic-iv-echo-jepa-embeddings](https://huggingface.co/datasets/MITCriticalData/mimic-iv-echo-jepa-embeddings) — gated, PhysioNet credentials required. See [docs/embeddings.md](docs/embeddings.md) |
-| ECG embeddings | HuBERT-ECG Parquet on the ORCD pool, or re-extract with [`scripts/extract_ecg_embeddings.py`](scripts/extract_ecg_embeddings.py) |
+| ECG embeddings | Pre-pooled HuBERT-ECG Parquet (768-d) on the ORCD pool; every reported number uses these. The repo has no HuBERT-ECG extraction script. [`scripts/extract_ecg_embeddings.py`](scripts/extract_ecg_embeddings.py) extracts **ECG-FM** embeddings instead, an alternative path that has produced no reported result. See [docs/embeddings.md](docs/embeddings.md#2-ecg-embeddings) |
 | GPU + storage | ORCD cluster (H200 or equivalent for extraction; probe training is minutes on CPU/GPU) |
 
 Runs are seeded (`--seed`, default 42) and every evaluation script writes its input paths, seed, and

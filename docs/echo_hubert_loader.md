@@ -59,8 +59,9 @@ Corrected rows after excluding range-upper-bound labels (#75): 1,184
 Live BigQuery ±24h rebuild (2026-09-21): 1,180
 Live ±48h / same-admission sensitivity rows: 1,560 / 1,492
 Rows with both EchoJEPA and HuBERT embeddings: 100% in all three live scenarios
-Train/val/test rows: 829/131/248
-Train/val/test subjects: 702/100/201
+Train/val/test rows, corrected 1,184-row manifest: 809/115/260
+Train/val/test rows, legacy 1,208-row manifest (superseded by #75): 829/131/248
+Train/val/test subjects, legacy 1,208-row manifest: 702/100/201
 Joined echo embedding dim: 1,024
 Joined ECG embedding dim: 768
 Missing LVEF: 0
@@ -86,7 +87,9 @@ Important interpretation:
 - D07's live ±24h result is an exact 1,180-pair subset of the corrected 1,184-row
   local manifest (four old studies are absent; no pair assignments changed). Keep
   the locked local manifest for reported models until a source-snapshot rebuild is
-  explicitly approved. See `results/cohort_sensitivity.json` for aggregate details.
+  explicitly approved. See
+  [`docs/results/cohort_sensitivity.json`](results/cohort_sensitivity.json) for aggregate
+  details.
 
 See [`echo_hubert_results.md`](echo_hubert_results.md) for the concise results
 summary and final artifact list.
@@ -161,11 +164,15 @@ export GCP_PROJECT_ID=<your-billing-gcp-project>
 python scripts/build_cohort.py \
   --project "$GCP_PROJECT_ID" \
   --pair-by window \
-  --window-hours 48 \
+  --window-hours 24 \
   --output-dir data/raw/cohort \
   --logs-dir logs \
   --format parquet
 ```
+
+±24 h is the canonical pairing rule (D07, #62). ±48 h and same-admission pairing are
+sensitivity cohorts only; build them with `scripts/run_cohort_sensitivity.py`, never as a
+replacement for the canonical manifest.
 
 `scripts/build_cohort.py` handles:
 
