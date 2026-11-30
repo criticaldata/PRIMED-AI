@@ -6,9 +6,13 @@ moderate-or-severe) needs the same three views, defined on the probability inste
 
 1. **Failure taxonomy** -- on the gate *decision* ``p >= operating_threshold``.
    ``critical`` = decision wrong, split into ``missed_disease`` (false negative) and
-   ``false_alarm`` (false positive). ``imprecise`` = decision right but the probability is
-   more than ``tolerance`` away from the 0/1 label. ``correct`` = decision right, within
-   ``tolerance``. Same three category names as the regression mode.
+   ``false_alarm`` (false positive). ``imprecise`` = decision right, but the probability
+   sits within ``precision_margin`` of the operating threshold **in logit units**: right,
+   but barely. ``correct`` = decision right and at least that far from the threshold. Same
+   three category names as the regression mode. Measured from the threshold rather than
+   from the 0/1 label so the rule is symmetric: at low prevalence a well-calibrated true
+   positive can sit at p = 0.3 and is not "imprecise" for it, and a negative at p just
+   under the threshold is not "correct" for being close to 0.
 2. **Complementarity** -- on a proper score. The Brier score plays the role MAE plays in the
    regression mode (marginal value, per-example winners, the subset matrix); log loss is
    reported beside it.
@@ -167,18 +171,23 @@ def log_loss(y, p) -> np.ndarray:
     return -(y * np.log(p) + (1.0 - y) * np.log1p(-p))
 
 
-def classify_gate_taxonomy(y, proba, *, threshold: float, tolerance: float) -> np.ndarray:
+def classify_gate_taxonomy(y, proba, *, threshold: float, precision_margin: float) -> np.ndarray:
     """Per-example category for a probability gate.
 
     ``critical``  : the decision ``proba >= threshold`` is wrong.
-    ``imprecise`` : decision right, but ``|proba - y| > tolerance``.
-    ``correct``   : decision right and ``|proba - y| <= tolerance``.
+    ``imprecise`` : decision right, but ``|logit(proba) - logit(threshold)| < precision_margin``.
+    ``correct``   : decision right and at least ``precision_margin`` logits from the threshold.
+
+    The same distance is used for both classes, so positives and negatives are judged
+    symmetrically around the operating threshold.
     """
     y = np.asarray(y).astype(bool)
     proba = np.asarray(proba, dtype=float)
     wrong = (proba >= threshold) != y
-    err = np.abs(proba - y.astype(float))
-    return np.where(wrong, "critical", np.where(err <= tolerance, "correct", "imprecise"))
+    distance = np.abs(_logit(proba) - float(_logit(threshold)))
+    return np.where(
+        wrong, "critical", np.where(distance >= precision_margin, "correct", "imprecise")
+    )
 
 
 def _counts(cats: np.ndarray) -> dict:
@@ -202,7 +211,7 @@ class ClassificationFailureReport:
     n: int
     n_positive: int
     operating_threshold: dict
-    tolerance: float
+    precision_margin: float
     confidence_margin: float
     calibration: str | None
     conditions: dict
@@ -220,7 +229,8 @@ class ClassificationFailureReport:
             "prevalence": round(self.n_positive / self.n, 4) if self.n else None,
             "operating_threshold": self.operating_threshold,
             "decision_rule": "positive if probability >= operating_threshold.threshold",
-            "tolerance": self.tolerance,
+            "precision_margin": self.precision_margin,
+            "precision_margin_scale": "logit",
             "confidence_margin": self.confidence_margin,
             "confidence_margin_scale": "logit",
             "calibration": self.calibration,
@@ -236,7 +246,7 @@ def analyze_classification_failure(
     predict_proba_fn: PredictProbaFn,
     *,
     operating_threshold: OperatingThreshold,
-    tolerance: float = 0.5,
+    precision_margin: float = 1.0,
     confidence_margin: float = 1.0,
     calibration: str | None = None,
     groups: dict | None = None,
@@ -251,8 +261,10 @@ def analyze_classification_failure(
         probability of disease per example with only ``present`` modalities available.
     operating_threshold : from ``choose_operating_threshold`` on validation. Required; a bare
         float is refused so the threshold always travels with how it was chosen.
-    tolerance : ``imprecise`` vs ``correct`` cut on ``|p - y|`` for a correct decision.
-        The default 0.5 means "the right decision, but the probability leans the wrong way".
+    precision_margin : ``imprecise`` vs ``correct`` cut for a correct decision, in logit
+        units from the operating threshold. A right decision closer than this is
+        ``imprecise``. The default 1.0 matches ``confidence_margin``, so "right but within
+        one logit" and "wrong by less than one logit" (loud) mirror each other.
     confidence_margin : loud-vs-silent cut, in logit units from the threshold. A newly-wrong
         decision whose degraded probability sits at least this far on the wrong side is
         *silent*; closer is *loud*. 1.0 = odds a factor of e from the threshold odds.
@@ -265,8 +277,8 @@ def analyze_classification_failure(
             "operating_threshold must come from choose_operating_threshold() on validation; "
             "a bare number (and 0.5 in particular) is not accepted"
         )
-    if not tolerance > 0:
-        raise ValueError("tolerance must be > 0")
+    if not precision_margin >= 0:
+        raise ValueError("precision_margin must be >= 0")
     if not confidence_margin >= 0:
         raise ValueError("confidence_margin must be >= 0")
     modalities = list(modalities)
@@ -296,7 +308,7 @@ def analyze_classification_failure(
 
     # --- 1. Per-condition taxonomy on the gate decision ---------------------------------
     def _condition(p) -> dict:
-        cats = classify_gate_taxonomy(y, p, threshold=t, tolerance=tolerance)
+        cats = classify_gate_taxonomy(y, p, threshold=t, precision_margin=precision_margin)
         decision = p >= t
         return {
             "brier": round(float(brier(yf, p).mean()), 4),
@@ -397,7 +409,7 @@ def analyze_classification_failure(
         n=n,
         n_positive=int(y.sum()),
         operating_threshold=operating_threshold.to_dict(),
-        tolerance=tolerance,
+        precision_margin=precision_margin,
         confidence_margin=confidence_margin,
         calibration=calibration,
         conditions=conditions,
