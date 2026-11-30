@@ -2,10 +2,13 @@
 
 Optional modality-dropout training (M13, #103): with ``modality_dropout=p`` each training
 sample loses its echo branch with probability ``p`` and its ECG branch with probability
-``p``, never both. With ``null_tokens=True`` a dropped branch is replaced by a learned
-per-branch token instead of zeros, both in training and in the masked evaluation
-conditions. The defaults (``p=0``, no null token) leave training and inference exactly as
-they were, so existing checkpoints and results are unaffected.
+``p``, never both, with ``0 <= p < 0.5`` so complete pairs always remain in training. With
+``null_tokens=True`` (which requires ``p > 0``, since a token is only trained when a branch
+is dropped) a dropped branch is replaced by a learned per-branch token instead of zeros,
+both in training and in the masked evaluation conditions. A dropout-trained run selects its
+checkpoint on the mean validation MAE over the full and both masked conditions. The
+defaults (``p=0``, no null token) leave training, selection and inference exactly as they
+were, so existing checkpoints and results are unaffected.
 """
 
 from __future__ import annotations
@@ -43,6 +46,10 @@ MISSING_MODALITY_CONDITIONS: tuple[ModalityMask, ...] = (
 
 
 BranchMask = bool | torch.Tensor
+# Exclusive upper bound on the per-branch dropout rate. At 0.5 every training sample would
+# be missing a branch ("never both" with equal rates), so no complete pair would be seen.
+MAX_MODALITY_DROPOUT = 0.5
+SELECTION_RULES = ("full", "combined")
 NULL_TOKEN_KEYS = ("echo_null", "ecg_null")
 
 
@@ -152,18 +159,26 @@ class CrossAttnFusedProbe(nn.Module):
         return self.head(fused)
 
 
+def check_modality_dropout(p: float) -> None:
+    """Reject a per-branch dropout rate outside ``[0, 0.5)``."""
+    if not 0.0 <= p < MAX_MODALITY_DROPOUT:
+        raise ValueError(
+            f"modality dropout must be in [0, {MAX_MODALITY_DROPOUT:g}), got {p}: at "
+            f"{MAX_MODALITY_DROPOUT:g} no training sample keeps both branches"
+        )
+
+
 def sample_branch_drops(
     batch_size: int, p: float, generator: torch.Generator | None = None
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Per-sample ``(drop_echo, drop_ecg)`` masks for modality-dropout training.
 
     One uniform draw per sample: ``u < p`` drops echo, ``p <= u < 2p`` drops ECG. Each
-    branch is dropped with probability exactly ``p`` and never both, which caps ``p`` at
-    0.5. At ``p = 0.5`` every training sample is missing one branch, so the model never
-    sees a complete input during training.
+    branch is dropped with probability exactly ``p`` and never both, and a sample stays
+    complete with probability ``1 - 2p``. ``p`` must be below 0.5 so that complete pairs
+    remain in training.
     """
-    if not 0.0 <= p <= 0.5:
-        raise ValueError(f"modality dropout p must be in [0, 0.5], got {p}")
+    check_modality_dropout(p)
     u = torch.rand(batch_size, generator=generator)
     return u < p, (u >= p) & (u < 2 * p)
 
@@ -346,15 +361,27 @@ def run(
     device: str | None = None,
     modality_dropout: float = 0.0,
     null_tokens: bool = False,
+    selection: str | None = None,
 ) -> dict:
-    """Train the fused probe and select the checkpoint on validation full-input MAE.
+    """Train the fused probe and keep the epoch with the best validation score.
 
     ``modality_dropout`` and ``null_tokens`` switch on M13 training (see the module
-    docstring). Selection stays on the full-input metric, so a dropout-trained checkpoint
-    is chosen the same way the M09 one is; the masked validation metrics sit beside it.
+    docstring). ``selection`` picks the validation score: ``"full"`` is full-input MAE (the
+    M09 rule), ``"combined"`` is the mean MAE over full, echo-dropped and ECG-dropped. The
+    default is ``"full"`` without dropout and ``"combined"`` with it, so a model trained for
+    missing inputs is also selected on them, and M09 training is unchanged.
     """
-    if not 0.0 <= modality_dropout <= 0.5:
-        raise ValueError(f"modality_dropout must be in [0, 0.5], got {modality_dropout}")
+    check_modality_dropout(modality_dropout)
+    if null_tokens and modality_dropout == 0:
+        raise ValueError(
+            "null_tokens needs modality_dropout > 0: with no branch dropped in training the "
+            "tokens get no gradient and stay at their zero initialisation"
+        )
+    if selection is None:
+        selection = "combined" if modality_dropout > 0 else "full"
+    if selection not in SELECTION_RULES:
+        raise ValueError(f"selection must be one of {SELECTION_RULES}, got {selection!r}")
+    conditions = ("full",) if selection == "full" else MISSING_MODALITY_CONDITIONS
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(seed)
@@ -384,12 +411,10 @@ def run(
             modality_dropout=modality_dropout,
             generator=drop_gen,
         )
-        val_mae = _eval_condition(
-            model,
-            fused_probe_loader(parts["val"], embed_dim=echo_dim, batch_size=batch_size),
-            device,
-            "full",
-        )["mae"]
+        val_loader = fused_probe_loader(parts["val"], embed_dim=echo_dim, batch_size=batch_size)
+        val_mae = sum(
+            _eval_condition(model, val_loader, device, condition)["mae"] for condition in conditions
+        ) / len(conditions)
         if val_mae < best_val:
             best_val = val_mae
             best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
@@ -414,6 +439,7 @@ def run(
         "supports_missing_modality_inference": True,
         "modality_dropout": modality_dropout,
         "null_tokens": null_tokens,
+        "checkpoint_selection": selection,
     }
     save_results(out / "results.json", results)
     return results

@@ -62,7 +62,7 @@ def _state(path):
 # --- branch sampling ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("p", [0.0, 0.1, 0.3, 0.5])
+@pytest.mark.parametrize("p", [0.0, 0.1, 0.3, 0.49])
 def test_dropout_never_drops_both_branches(p):
     g = torch.Generator().manual_seed(0)
     drop_echo, drop_ecg = sample_branch_drops(20_000, p, g)
@@ -72,12 +72,14 @@ def test_dropout_never_drops_both_branches(p):
     assert drop_ecg.float().mean().item() == pytest.approx(p, abs=0.015)
 
 
-def test_dropout_at_half_leaves_no_complete_training_input():
-    drop_echo, drop_ecg = sample_branch_drops(1_000, 0.5, torch.Generator().manual_seed(1))
-    assert (drop_echo | drop_ecg).all()
+@pytest.mark.parametrize("p", [0.1, 0.3, 0.49])
+def test_dropout_below_half_keeps_complete_training_pairs(p):
+    drop_echo, drop_ecg = sample_branch_drops(20_000, p, torch.Generator().manual_seed(1))
+    complete = ~(drop_echo | drop_ecg)
+    assert complete.float().mean().item() == pytest.approx(1 - 2 * p, abs=0.015)
 
 
-@pytest.mark.parametrize("p", [-0.1, 0.51, 1.0])
+@pytest.mark.parametrize("p", [-0.1, 0.5, 0.51, 1.0])
 def test_dropout_rate_outside_range_is_rejected(p, tmp_path):
     with pytest.raises(ValueError, match="0, 0.5"):
         sample_branch_drops(4, p)
@@ -113,6 +115,47 @@ def test_zero_dropout_reproduces_default_training(tmp_path):
         assert torch.equal(state_default[k], state_zero[k]), k
     assert res_default["test"] == res_zero["test"]
     assert "echo_null" not in state_default
+
+
+def test_null_tokens_without_dropout_are_rejected(tmp_path):
+    _manifest(tmp_path / "m.parquet")
+    with pytest.raises(ValueError, match="null_tokens needs modality_dropout > 0"):
+        _train(tmp_path, "tokens_only", null_tokens=True)
+
+
+def test_selection_defaults_to_full_without_dropout_and_combined_with_it(tmp_path):
+    _manifest(tmp_path / "m.parquet")
+    res_m09, _ = _train(tmp_path, "m09")
+    res_m13, _ = _train(tmp_path, "m13", modality_dropout=0.2, null_tokens=True)
+    assert res_m09["checkpoint_selection"] == "full"
+    assert res_m13["checkpoint_selection"] == "combined"
+    with pytest.raises(ValueError, match="selection must be one of"):
+        _train(tmp_path, "bad", selection="masked")
+
+
+def test_combined_selection_keeps_the_epoch_with_the_lowest_mean_val_mae(tmp_path, monkeypatch):
+    import primed_ai.probes.cross_attn as ca
+
+    _manifest(tmp_path / "m.parquet")
+    # Per epoch (full, echo_dropped, ecg_dropped) val MAE. Full alone would pick epoch 0;
+    # the three-condition mean picks epoch 1.
+    scripted = iter([(1.0, 9.0, 9.0), (2.0, 3.0, 3.0), (5.0, 5.0, 5.0)])
+    kept = {}
+
+    def fake_eval(model, loader, device, condition):
+        if condition == "full":
+            fake_eval.row = next(scripted)
+            fake_eval.epoch += 1
+            kept[fake_eval.epoch] = {k: v.detach().clone() for k, v in model.state_dict().items()}
+        idx = ca.MISSING_MODALITY_CONDITIONS.index(condition)
+        return {"mae": fake_eval.row[idx]}
+
+    fake_eval.epoch = -1
+    monkeypatch.setattr(ca, "_eval_condition", fake_eval)
+    monkeypatch.setattr(ca, "evaluate_missing_modality", lambda *a, **k: {})
+    _, state = _train(tmp_path, "sel", modality_dropout=0.2, selection="combined")
+    for k in state:
+        assert torch.equal(state[k], kept[1][k]), k
 
 
 def test_bool_and_per_sample_zero_masks_agree_without_null_tokens():
