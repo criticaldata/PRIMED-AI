@@ -64,7 +64,9 @@ def resample_indices(n: int, groups=None):
         raise ValueError(f"groups has {len(groups)} entries for {n} rows")
     if pd.isna(groups).any():
         raise ValueError("groups has missing ids; every row needs a patient id")
-    _, codes = np.unique(groups, return_inverse=True)
+    # number groups in order of first appearance (np.unique would sort the ids), so that
+    # with one row per group the draw is the same row draw as the ungrouped case
+    codes, _ = pd.factorize(groups, sort=False)
     order = np.argsort(codes, kind="stable")
     bounds = np.r_[0, np.cumsum(np.bincount(codes))]
     members = [order[bounds[g] : bounds[g + 1]] for g in range(len(bounds) - 1)]

@@ -172,11 +172,17 @@ def test_bootstrap_ci_without_groups_is_row_level_and_unchanged():
     arrays = {"lvef": lvef, "prediction": lvef + rng.standard_normal(60), "ef_le_40": lvef <= 40}
     row = _bootstrap_ci(arrays, n_bootstrap=100, seed=7)
     assert row["resampling_unit"] == "row"
-    one_each = _bootstrap_ci(arrays, n_bootstrap=100, seed=7, groups=np.arange(60))
-    assert one_each["resampling_unit"] == "patient"
-    # one study per patient: the patient draw is the same draw over rows
-    for key in ("mae_ci_low", "mae_ci_high", "ef40_auroc_ci_low", "ef40_auroc_ci_high"):
-        assert one_each[key] == row[key]
+    # one study per patient: the patient draw is the same draw over rows, whatever order
+    # the ids come in
+    for ids in (
+        np.arange(60),
+        rng.permutation(60) + 1000,
+        np.array([f"p{i}" for i in rng.permutation(60)]),
+    ):
+        one_each = _bootstrap_ci(arrays, n_bootstrap=100, seed=7, groups=ids)
+        assert one_each["resampling_unit"] == "patient"
+        for key in ("mae_ci_low", "mae_ci_high", "ef40_auroc_ci_low", "ef40_auroc_ci_high"):
+            assert one_each[key] == row[key]
 
 
 def test_patient_bootstrap_keeps_a_patients_studies_together():
