@@ -22,6 +22,11 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from make_kfold_splits import (
+    LEGACY_TARGET,
+    find_low_validation_positives,
+    format_low_validation_positives,
+)
 from make_splits import file_sha256
 
 from primed_ai.probes import manifest as manifest_io
@@ -87,32 +92,36 @@ def check_validation_prevalence(
     *,
     min_val_positives: int,
     allow_low_val_positives: bool,
+    targets: list[str] | tuple[str, ...] = (LEGACY_TARGET,),
 ) -> None:
-    """Stop before training when a fold's validation AUROC is too underpowered."""
+    """Stop before training when any target's validation AUROC is too underpowered.
+
+    Each target is checked in every fold. ``ef_le_40`` is read from the E13
+    ``ef_le_40_counts`` entry when ``binary_target_counts`` is absent.
+    """
     if min_val_positives < 1:
         raise ValueError("min_val_positives must be at least 1.")
+    if not targets:
+        raise ValueError("At least one preflight target is required.")
 
-    low_folds = []
-    for fold_idx, metadata in sorted(metadata_by_fold.items()):
-        try:
-            n_positive = int(metadata["ef_le_40_counts"]["val"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError(
-                f"Fold {fold_idx} metadata is missing ef_le_40_counts.val. "
-                "Regenerate folds with make_kfold_splits.py."
-            ) from exc
-        if n_positive < min_val_positives:
-            low_folds.append((fold_idx, n_positive))
+    fold_entries = [
+        {**metadata, "fold": fold_idx} for fold_idx, metadata in sorted(metadata_by_fold.items())
+    ]
+    try:
+        low = find_low_validation_positives(
+            fold_entries,
+            targets,
+            min_val_positives=min_val_positives,
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            f"K-fold metadata is missing validation counts for the requested targets: {exc}"
+        ) from exc
 
-    if not low_folds:
+    if not low:
         return
 
-    message = (
-        "Validation EF<=40 counts are below the requested minimum "
-        f"({min_val_positives}): "
-        + ", ".join(f"fold {fold}: {count}" for fold, count in low_folds)
-        + ". Checkpoint selection may be unstable."
-    )
+    message = format_low_validation_positives(low, min_val_positives=min_val_positives)
     if allow_low_val_positives:
         warnings.warn(message, stacklevel=2)
         return
@@ -309,6 +318,17 @@ def main() -> None:
         action="store_true",
         help="Warn instead of stopping when a fold has too few EF<=40 validation examples.",
     )
+    parser.add_argument(
+        "--preflight-targets",
+        nargs="+",
+        default=[LEGACY_TARGET],
+        metavar="COLUMN",
+        help=(
+            "Binary targets whose validation positives are checked in every fold before "
+            "training (default: ef_le_40). Targets other than ef_le_40 need fold metadata "
+            "written with make_kfold_splits.py --binary-targets."
+        ),
+    )
     args = parser.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -322,6 +342,7 @@ def main() -> None:
         metadata_by_fold,
         min_val_positives=args.min_val_positives,
         allow_low_val_positives=args.allow_low_val_positives,
+        targets=args.preflight_targets,
     )
 
     result_paths: list[Path] = []
@@ -384,6 +405,9 @@ def main() -> None:
         "min_val_positives": args.min_val_positives,
         "allow_low_val_positives": args.allow_low_val_positives,
     }
+    if list(args.preflight_targets) != [LEGACY_TARGET]:
+        # Only recorded when non-default, so a default rerun keeps the E13 schema.
+        summary["config"]["preflight_targets"] = list(args.preflight_targets)
     summary["provenance"] = {
         "kfold_manifest_path": str(kfold_metadata_path),
         "kfold_manifest_sha256": file_sha256(kfold_metadata_path),
