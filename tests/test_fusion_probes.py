@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 import torch
 
 from primed_ai.evaluation.missing_modality import _bootstrap_ci
@@ -125,6 +126,10 @@ def test_e01_missing_modality_eval_loads_checkpoint(tmp_path):
     assert "ef40_auroc_ci_high" in res["metrics_table"][0]
     row = res["metrics_table"][0]
     assert row["n_auroc_replicates"] + row["n_auroc_discarded"] == row["n_bootstrap"] == 20
+    assert row["resampling_unit"] == "patient"
+    assert res["n_test_patients"] == len(
+        np.unique(pd.read_parquet(cpath).query("split == 'test'")["subject_id"])
+    )
 
 
 def test_bootstrap_ci_counts_discarded_auroc_replicates():
@@ -159,3 +164,52 @@ def test_bootstrap_ci_counts_add_up_when_auroc_is_defined():
     assert ci["n_auroc_replicates"] + ci["n_auroc_discarded"] == 100
     assert ci["n_auroc_replicates"] > 0
     assert ci["ef40_auroc_ci_low"] <= ci["ef40_auroc_ci_high"]
+
+
+def test_bootstrap_ci_without_groups_is_row_level_and_unchanged():
+    rng = np.random.default_rng(3)
+    lvef = rng.uniform(20, 70, size=60)
+    arrays = {"lvef": lvef, "prediction": lvef + rng.standard_normal(60), "ef_le_40": lvef <= 40}
+    row = _bootstrap_ci(arrays, n_bootstrap=100, seed=7)
+    assert row["resampling_unit"] == "row"
+    one_each = _bootstrap_ci(arrays, n_bootstrap=100, seed=7, groups=np.arange(60))
+    assert one_each["resampling_unit"] == "patient"
+    # one study per patient: the patient draw is the same draw over rows
+    for key in ("mae_ci_low", "mae_ci_high", "ef40_auroc_ci_low", "ef40_auroc_ci_high"):
+        assert one_each[key] == row[key]
+
+
+def test_patient_bootstrap_keeps_a_patients_studies_together():
+    from primed_ai.probes.common import resample_indices
+
+    groups = np.array(["a", "b", "a", "c", "b", "a"])
+    draw = resample_indices(len(groups), groups)
+    rng = np.random.default_rng(0)
+    for _ in range(50):
+        idx = draw(rng)
+        counts = {g: int((groups[idx] == g).sum()) for g in "abc"}
+        sizes = {"a": 3, "b": 2, "c": 1}
+        assert all(counts[g] % sizes[g] == 0 for g in "abc")
+
+
+def test_patient_bootstrap_rejects_bad_groups():
+    from primed_ai.probes.common import resample_indices
+
+    with pytest.raises(ValueError, match="entries"):
+        resample_indices(3, [1, 2])
+    with pytest.raises(ValueError, match="missing"):
+        resample_indices(3, np.array([1.0, np.nan, 2.0]))
+
+
+def test_patient_bootstrap_widens_the_interval_when_errors_repeat_within_patients():
+    # Synthetic: 120 patients with 3 studies each and a shared per-patient error, so the
+    # 360 rows carry roughly 120 patients' worth of information about the MAE.
+    rng = np.random.default_rng(11)
+    pid = np.repeat(np.arange(120), 3)
+    lvef = rng.uniform(20, 70, size=120)[pid] + rng.normal(0, 1, size=360)
+    pred = lvef + rng.normal(0, 8, size=120)[pid] + rng.normal(0, 1, size=360)
+    arrays = {"lvef": lvef, "prediction": pred, "ef_le_40": lvef <= 40}
+    row = _bootstrap_ci(arrays, n_bootstrap=400, seed=2)
+    patient = _bootstrap_ci(arrays, n_bootstrap=400, seed=2, groups=pid)
+    width = lambda ci: ci["mae_ci_high"] - ci["mae_ci_low"]  # noqa: E731
+    assert width(patient) > 1.3 * width(row)

@@ -11,6 +11,7 @@ from primed_ai.probes.common import (
     auroc,
     git_sha,
     regression_metrics,
+    resample_indices,
     save_results,
     sha256_file,
 )
@@ -29,12 +30,20 @@ def _bootstrap_ci(
     n_bootstrap: int,
     seed: int,
     alpha: float = 0.05,
+    groups: np.ndarray | None = None,
 ) -> dict:
     """Bootstrap MAE and EF<=40 AUROC intervals from per-example predictions.
 
     A resample that happens to draw a single EF class has no defined AUROC. Those
     replicates are dropped, so the AUROC interval rests on ``n_auroc_replicates``
     rather than ``n_bootstrap``; both are recorded so the gap is visible.
+
+    ``groups`` (one id per example, normally ``subject_id``) makes it a cluster
+    bootstrap: whole patients are drawn with replacement and every study of a drawn
+    patient comes along. The split is patient-level, but a patient can still have more
+    than one study in the test set, and those studies' errors are not independent, so a
+    row-level resample treats them as more evidence than they are and the interval comes
+    out too narrow. Without ``groups`` the resample is row-level, as before.
     """
     y = np.asarray(arrays["lvef"], dtype=np.float64)
     pred = np.asarray(arrays["prediction"], dtype=np.float64)
@@ -44,10 +53,11 @@ def _bootstrap_ci(
 
     rng = np.random.default_rng(seed)
     n = len(y)
+    draw = resample_indices(n, groups)
     mae_samples = []
     auroc_samples = []
     for _ in range(n_bootstrap):
-        idx = rng.integers(0, n, size=n)
+        idx = draw(rng)
         mae_samples.append(regression_metrics(y[idx], pred[idx])["mae"])
         auc = auroc(ef[idx], -pred[idx])
         if np.isfinite(auc):
@@ -56,6 +66,7 @@ def _bootstrap_ci(
     lo, hi = alpha / 2, 1 - alpha / 2
     ci = {
         "n_bootstrap": n_bootstrap,
+        "resampling_unit": "row" if groups is None else "patient",
         "mae_ci_low": round(float(np.quantile(mae_samples, lo)), 4),
         "mae_ci_high": round(float(np.quantile(mae_samples, hi)), 4),
         "n_auroc_replicates": len(auroc_samples),
@@ -134,11 +145,16 @@ def run(
         condition: _metrics_from_predictions(arrays)
         for condition, arrays in test_predictions.items()
     }
+    # predictions come back in the test frame's row order (the loader does not shuffle)
+    test_groups = (
+        parts["test"]["subject_id"].to_numpy() if "subject_id" in parts["test"].columns else None
+    )
     bootstrap = {
         condition: _bootstrap_ci(
             arrays,
             n_bootstrap=n_bootstrap,
             seed=seed + idx,
+            groups=test_groups,
         )
         for idx, (condition, arrays) in enumerate(test_predictions.items())
     }
@@ -164,6 +180,7 @@ def run(
             "device": device,
         },
         "n": {"val": len(parts["val"]), "test": len(parts["test"])},
+        "n_test_patients": None if test_groups is None else int(np.unique(test_groups).size),
         "test": test_metrics,
         "bootstrap": bootstrap,
         "predictions": {
