@@ -288,3 +288,89 @@ def test_replace_manifest_echo_embeddings_preserves_base_cohort_and_ecg(tmp_path
     assert summary["base_manifest_path"] == str(base_path)
     assert "echo_embedding" not in pd.read_csv(metadata_path).columns
     assert json.loads(summary_path.read_text())["echo_embeddings_path"] == str(echo_path)
+
+
+def _write_replacement_inputs(tmp_path, *, base_overrides=None, echo_rows=None):
+    base = {
+        "subject_id": [1, 2],
+        "echo_study_id": [10, 20],
+        "ecg_study_id": [100, 200],
+        "lvef": [35.0, 60.0],
+        "split": ["train", "val"],
+        "echo_embedding": [[1.0, 2.0], [3.0, 4.0]],
+        "ecg_embedding": [[0.1, 0.2], [0.3, 0.4]],
+    }
+    base.update(base_overrides or {})
+    base_path = tmp_path / "base.parquet"
+    pd.DataFrame(base).to_parquet(base_path, index=False)
+    echo = echo_rows or {
+        "subject_id": [1, 2],
+        "echo_study_id": [10, 20],
+        "n_echo_clips": [5, 4],
+        "echo_embedding": [[9.0, 9.0], [8.0, 8.0]],
+        "echo_model": ["clip", "clip"],
+    }
+    echo_path = tmp_path / "echo.parquet"
+    pd.DataFrame(echo).to_parquet(echo_path, index=False)
+    outputs = {
+        "manifest_path": tmp_path / "out" / "manifest.parquet",
+        "metadata_csv_path": tmp_path / "out" / "metadata.csv",
+        "summary_json_path": tmp_path / "out" / "summary.json",
+    }
+    return base_path, echo_path, outputs
+
+
+def _assert_nothing_written(outputs):
+    assert not any(path.exists() for path in outputs.values())
+
+
+@pytest.mark.parametrize("column", ["ecg_study_id", "lvef", "split"])
+def test_replace_manifest_requires_pairing_label_and_split_columns(tmp_path, column):
+    base_path, echo_path, outputs = _write_replacement_inputs(tmp_path)
+    pd.read_parquet(base_path).drop(columns=[column]).to_parquet(base_path, index=False)
+
+    with pytest.raises(ValueError, match=f"missing required columns: \\['{column}'\\]"):
+        replace_manifest_echo_embeddings(
+            base_manifest_path=base_path, echo_embeddings_path=echo_path, **outputs
+        )
+    _assert_nothing_written(outputs)
+
+
+def test_replace_manifest_rejects_base_rows_without_a_replacement(tmp_path):
+    base_path, echo_path, outputs = _write_replacement_inputs(
+        tmp_path,
+        echo_rows={
+            "subject_id": [1],
+            "echo_study_id": [10],
+            "n_echo_clips": [5],
+            "echo_embedding": [[9.0, 9.0]],
+            "echo_model": ["clip"],
+        },
+    )
+
+    with pytest.raises(ValueError, match="1 of 2 base manifest rows have no replacement"):
+        replace_manifest_echo_embeddings(
+            base_manifest_path=base_path, echo_embeddings_path=echo_path, **outputs
+        )
+    _assert_nothing_written(outputs)
+
+
+def test_replace_manifest_validates_before_writing(tmp_path):
+    # Subject 1 sits in two splits, so summarize_manifest must raise before any file exists.
+    base_path, echo_path, outputs = _write_replacement_inputs(
+        tmp_path,
+        base_overrides={"subject_id": [1, 1]},
+        echo_rows={
+            "subject_id": [1, 1],
+            "echo_study_id": [10, 20],
+            "n_echo_clips": [5, 4],
+            "echo_embedding": [[9.0, 9.0], [8.0, 8.0]],
+            "echo_model": ["clip", "clip"],
+        },
+    )
+
+    with pytest.raises(ValueError, match="Subject leakage"):
+        replace_manifest_echo_embeddings(
+            base_manifest_path=base_path, echo_embeddings_path=echo_path, **outputs
+        )
+    _assert_nothing_written(outputs)

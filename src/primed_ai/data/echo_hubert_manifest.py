@@ -511,7 +511,14 @@ def replace_manifest_echo_embeddings(
     base = pd.read_parquet(base_manifest_path)
     echo = pd.read_parquet(echo_embeddings_path)
 
-    base_required = {"subject_id", "echo_study_id", "ecg_embedding"}
+    base_required = {
+        "subject_id",
+        "echo_study_id",
+        "ecg_study_id",
+        "lvef",
+        "split",
+        "ecg_embedding",
+    }
     echo_required = {
         "subject_id",
         "echo_study_id",
@@ -553,6 +560,25 @@ def replace_manifest_echo_embeddings(
     manifest["has_echo_embedding"] = manifest["echo_embedding"].notna()
     manifest["has_ecg_embedding"] = manifest["ecg_embedding"].notna()
 
+    # The ablation holds the cohort fixed, so every base row must get a replacement vector.
+    # A left join would otherwise keep unmatched rows with a null echo embedding and the
+    # downstream non-finite filter would silently shrink the cohort being compared.
+    if len(manifest) != len(base):
+        raise ValueError(
+            f"Replacement changed the row count: base has {len(base)}, result has {len(manifest)}"
+        )
+    unmatched = manifest.loc[~manifest["has_echo_embedding"], ["subject_id", "echo_study_id"]]
+    if not unmatched.empty:
+        preview = unmatched.head(10).to_dict(orient="records")
+        raise ValueError(
+            f"{len(unmatched)} of {len(base)} base manifest rows have no replacement echo "
+            f"embedding, e.g. {preview}"
+        )
+
+    # Validate (leakage, duplicates, counts) before anything is written, so a bad
+    # replacement never leaves a manifest on disk that looks usable.
+    summary = summarize_manifest(manifest)
+
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     metadata_csv_path.parent.mkdir(parents=True, exist_ok=True)
     summary_json_path.parent.mkdir(parents=True, exist_ok=True)
@@ -577,7 +603,6 @@ def replace_manifest_echo_embeddings(
     ]
     manifest[[c for c in metadata_columns if c in manifest]].to_csv(metadata_csv_path, index=False)
 
-    summary = summarize_manifest(manifest)
     summary["outputs"] = {
         "manifest_path": str(manifest_path),
         "metadata_csv_path": str(metadata_csv_path),
