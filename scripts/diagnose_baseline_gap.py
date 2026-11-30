@@ -126,8 +126,12 @@ def main() -> None:
         for s in ("train", "val", "test")
     }
 
-    fused = CrossAttnFusedProbe(args.fusion_dim, echo_dim=echo_dim, ecg_dim=ecg_dim).to(device)
-    fused.load_state_dict(torch.load(probes / "fused" / "cross_attn_fused.pt", map_location=device))
+    fused = CrossAttnFusedProbe.from_state_dict(
+        torch.load(probes / "fused" / "cross_attn_fused.pt", map_location=device),
+        args.fusion_dim,
+        echo_dim=echo_dim,
+        ecg_dim=ecg_dim,
+    ).to(device)
     fused.eval()
 
     concat = ConcatMLPProbe(echo_dim, ecg_dim).to(device)

@@ -10,15 +10,23 @@ against a checkpoint is the failure mode called out in the README. The fused pro
 internal width is separate and stays a flag (``--fusion-dim``), since it is a capacity
 choice rather than a property of the data.
 
+Modality-dropout training (M13, #103) is the ``fused_dropout`` probe: the fused probe is
+trained once per dropout rate in ``--dropout-grid``, and the rate with the lowest
+validation full-input MAE is kept, with the masked validation metrics recorded beside it
+in ``fused_dropout/sweep.json``. It writes to its own directory so the complete-input
+``fused`` checkpoint stays as the comparison row. ``all`` still means the four M10 probes.
+
 Example:
   python scripts/train_probes.py --manifest data/processed/echo_hubert_manifest.parquet
   python scripts/train_probes.py --probe fused --epochs 80
+  python scripts/train_probes.py --probe fused_dropout --null-tokens
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
 from pathlib import Path
 
 from primed_ai.probes import manifest as manifest_io
@@ -27,10 +35,113 @@ from primed_ai.probes.common import sha256_file
 from primed_ai.utils.run_manifest import save_run_metadata
 
 PROBES = ("ecg", "echo", "concat", "fused")
+DROPOUT_PROBE = "fused_dropout"
+DEFAULT_DROPOUT_GRID = (0.1, 0.2, 0.3, 0.5)
+CONDITIONS = ("full", "echo_dropped", "ecg_dropped")
+
+CHECKPOINT_FILES = {
+    "ecg": "ecg_only.joblib",
+    "echo": "echo_only.pt",
+    "concat": "concat_mlp.pt",
+    "fused": "cross_attn_fused.pt",
+    DROPOUT_PROBE: "cross_attn_fused.pt",
+}
+
+
+def _parse_grid(text: str) -> tuple[float, ...]:
+    try:
+        grid = tuple(sorted({float(x) for x in text.split(",") if x.strip()}))
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"bad --dropout-grid {text!r}: {e}") from e
+    if not grid or any(not 0.0 < p <= 0.5 for p in grid):
+        raise argparse.ArgumentTypeError(
+            f"--dropout-grid values must lie in (0, 0.5], got {text!r} — a sample never "
+            "loses both branches, so each branch can be dropped at most half the time"
+        )
+    return grid
+
+
+def _val_row(p: float, res: dict, checkpoint: Path) -> dict:
+    row = {"modality_dropout": p, "checkpoint_sha256": sha256_file(checkpoint)}
+    for condition in CONDITIONS:
+        metrics = res["val"][condition]
+        row[f"val_{condition}_mae"] = metrics["mae"]
+        row[f"val_{condition}_ef40_auroc"] = metrics["ef40_auroc"]
+    return row
+
+
+def sweep_modality_dropout(
+    manifest_path: str,
+    out_dir: Path,
+    *,
+    grid: tuple[float, ...],
+    null_tokens: bool,
+    fusion_dim: int,
+    echo_dim: int,
+    ecg_dim: int,
+    epochs: int,
+    seed: int,
+) -> dict:
+    """Train one fused probe per dropout rate and keep the best on val full-input MAE.
+
+    Selection uses the full-input metric only, the same rule the M09 checkpoint was picked
+    by, so the masked metrics are not tuned on; they are recorded per rate so the cost to
+    complete inputs and the gain under a missing branch can be read side by side. Ties go
+    to the smaller rate.
+    """
+    rows = []
+    results = {}
+    for p in grid:
+        run_dir = out_dir / "sweep" / f"p{p:g}"
+        res = run_cross_attn(
+            manifest_path,
+            out_dir=str(run_dir),
+            embed_dim=fusion_dim,
+            echo_dim=echo_dim,
+            ecg_dim=ecg_dim,
+            epochs=epochs,
+            seed=seed,
+            modality_dropout=p,
+            null_tokens=null_tokens,
+        )
+        results[p] = res
+        rows.append(_val_row(p, res, run_dir / CHECKPOINT_FILES["fused"]))
+
+    best = min(rows, key=lambda r: (r["val_full_mae"], r["modality_dropout"]))
+    selected = best["modality_dropout"]
+    selected_dir = out_dir / "sweep" / f"p{selected:g}"
+    for name in (CHECKPOINT_FILES["fused"], "results.json"):
+        shutil.copy2(selected_dir / name, out_dir / name)
+
+    sweep = {
+        "task": "M13_modality_dropout_sweep",
+        "issue": 103,
+        "selection_rule": "lowest val full-input MAE; ties to the smaller dropout rate",
+        "null_tokens": null_tokens,
+        "grid": list(grid),
+        "seed": seed,
+        "epochs": epochs,
+        "selected_modality_dropout": selected,
+        "rows": rows,
+    }
+    (out_dir / "sweep.json").write_text(json.dumps(sweep, indent=2))
+    return {
+        **results[selected],
+        "sweep": sweep,
+    }
 
 
 def _train(
-    name: str, manifest_path: str, out_root: Path, *, epochs: int, seed: int, fusion_dim: int
+    name: str,
+    manifest_path: str,
+    out_root: Path,
+    *,
+    epochs: int,
+    seed: int,
+    fusion_dim: int,
+    modality_dropout: float = 0.0,
+    null_tokens: bool = False,
+    dropout_grid: tuple[float, ...] = DEFAULT_DROPOUT_GRID,
 ) -> dict:
     out = str(out_root / name)
     if name == "ecg":
@@ -50,6 +161,18 @@ def _train(
             epochs=epochs,
             seed=seed,
         )
+    if name == DROPOUT_PROBE:
+        return sweep_modality_dropout(
+            manifest_path,
+            out_root / name,
+            grid=dropout_grid,
+            null_tokens=null_tokens,
+            fusion_dim=fusion_dim,
+            echo_dim=echo_dim,
+            ecg_dim=ecg_dim,
+            epochs=epochs,
+            seed=seed,
+        )
     return run_cross_attn(
         manifest_path,
         out_dir=out,
@@ -58,6 +181,8 @@ def _train(
         ecg_dim=ecg_dim,
         epochs=epochs,
         seed=seed,
+        modality_dropout=modality_dropout,
+        null_tokens=null_tokens,
     )
 
 
@@ -66,7 +191,7 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--manifest", default="data/processed/echo_hubert_manifest.parquet")
-    ap.add_argument("--probe", choices=(*PROBES, "all"), default="all")
+    ap.add_argument("--probe", choices=(*PROBES, DROPOUT_PROBE, "all"), default="all")
     ap.add_argument("--out-dir", default="probes")
     ap.add_argument("--epochs", type=int, default=50)
     ap.add_argument(
@@ -78,7 +203,30 @@ def main() -> None:
         "for no measured gain.",
     )
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument(
+        "--modality-dropout",
+        type=float,
+        default=0.0,
+        help="M13: per-sample probability of dropping each branch while training the "
+        "`fused` probe, never both (so at most 0.5). 0 keeps M09 training unchanged.",
+    )
+    ap.add_argument(
+        "--null-tokens",
+        action="store_true",
+        help="M13: replace a dropped branch with a learned per-branch token instead of "
+        "zeros, in training and in the masked evaluation conditions. Applies to `fused` "
+        "and `fused_dropout`.",
+    )
+    ap.add_argument(
+        "--dropout-grid",
+        type=_parse_grid,
+        default=DEFAULT_DROPOUT_GRID,
+        help="M13: comma-separated dropout rates swept by `fused_dropout` "
+        f"(default {','.join(f'{p:g}' for p in DEFAULT_DROPOUT_GRID)}).",
+    )
     args = ap.parse_args()
+    if not 0.0 <= args.modality_dropout <= 0.5:
+        ap.error(f"--modality-dropout must be in [0, 0.5], got {args.modality_dropout}")
 
     if not Path(args.manifest).exists():
         raise SystemExit(
@@ -98,6 +246,9 @@ def main() -> None:
             epochs=args.epochs,
             seed=args.seed,
             fusion_dim=args.fusion_dim,
+            modality_dropout=args.modality_dropout,
+            null_tokens=args.null_tokens,
+            dropout_grid=args.dropout_grid,
         )
         summary[name] = res
         # ecg_only nests its metrics under "splits"; the torch probes put them at top level.
@@ -106,33 +257,37 @@ def main() -> None:
 
     (out_root / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
 
-    checkpoint_files = {
-        "ecg": "ecg_only.joblib",
-        "echo": "echo_only.pt",
-        "concat": "concat_mlp.pt",
-        "fused": "cross_attn_fused.pt",
-    }
     echo_dim, ecg_dim = manifest_io.dims(manifest_io.load(args.manifest))
-    save_run_metadata(
-        out_root,
-        {
-            "task": "M10_probe_training",
-            "manifest": str(Path(args.manifest).resolve()),
-            "manifest_sha256": sha256_file(args.manifest),
-            "checkpoint_sha256": {
-                name: sha256_file(out_root / name / checkpoint_files[name]) for name in selected
-            },
-            "probes": list(selected),
-            "seed": args.seed,
-            "epochs": args.epochs,
-            "fusion_dim": args.fusion_dim,
-            "echo_dim": echo_dim,
-            "ecg_dim": ecg_dim,
-            # a clip-level manifest carries (n_clips, dim) per study; pooled carries (dim,)
-            "echo_tokens_are_clip_level": manifest_io.is_clip_level(args.manifest),
-            "n_dropped_nonfinite": {k: v.get("n_dropped_nonfinite") for k, v in summary.items()},
+    metadata = {
+        "task": "M10_probe_training",
+        "manifest": str(Path(args.manifest).resolve()),
+        "manifest_sha256": sha256_file(args.manifest),
+        "checkpoint_sha256": {
+            name: sha256_file(out_root / name / CHECKPOINT_FILES[name]) for name in selected
         },
-    )
+        "probes": list(selected),
+        "seed": args.seed,
+        "epochs": args.epochs,
+        "fusion_dim": args.fusion_dim,
+        "echo_dim": echo_dim,
+        "ecg_dim": ecg_dim,
+        # a clip-level manifest carries (n_clips, dim) per study; pooled carries (dim,)
+        "echo_tokens_are_clip_level": manifest_io.is_clip_level(args.manifest),
+        "n_dropped_nonfinite": {k: v.get("n_dropped_nonfinite") for k, v in summary.items()},
+    }
+    # M13 keys appear only when M13 training ran, so an M10 run's metadata is unchanged.
+    if "fused" in selected and (args.modality_dropout > 0 or args.null_tokens):
+        metadata["fused_modality_dropout"] = args.modality_dropout
+        metadata["fused_null_tokens"] = args.null_tokens
+    if DROPOUT_PROBE in selected:
+        sweep = summary[DROPOUT_PROBE]["sweep"]
+        metadata["fused_dropout"] = {
+            "null_tokens": args.null_tokens,
+            "grid": sweep["grid"],
+            "selected_modality_dropout": sweep["selected_modality_dropout"],
+            "selection_rule": sweep["selection_rule"],
+        }
+    save_run_metadata(out_root, metadata)
     print(f"\nwrote {out_root / 'summary.json'} and {out_root / 'run_metadata.json'}")
 
 

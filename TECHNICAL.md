@@ -223,8 +223,25 @@ regression error would not catch it. Report AUROC per condition, never MAE alone
 **Implementation note:** at dropped-modality evaluation, mask the selected fused-probe
 branch at inference time (`mask_echo` / `mask_ecg`) rather than retraining a unimodal
 model. This tests the deployed fused checkpoint under missing input. Learned null tokens
-and branch dropout are deferred unless the missing-modality rerun shows masking is
-unstable.
+and branch dropout were deferred unless the missing-modality rerun showed masking is
+unstable. The five-fold run in #86 shows it is (echo-dropped MAE `17.83 ± 4.44` across
+folds against `9.36 ± 0.26` full), so M13 (#103) adds them as an option:
+
+- `--probe fused_dropout` in `scripts/train_probes.py` trains the fused probe with branch
+  dropout at each rate in `--dropout-grid` (default 0.1, 0.2, 0.3, 0.5). Each training
+  sample loses echo with probability p and ECG with probability p, never both, so p ≤ 0.5;
+  at p = 0.5 no training sample is complete. The rate with the lowest validation
+  full-input MAE is kept, and the masked validation metrics for every rate are recorded
+  beside it in `fused_dropout/sweep.json`.
+- `--null-tokens` replaces a dropped branch with a learned per-branch token
+  (zero-initialised) instead of zeros, in training and in the masked evaluation
+  conditions. Whether a checkpoint has null tokens is read off its state dict, so
+  `evaluate_missing_modality.py`, the fairness audit and `diagnose_baseline_gap.py` mask
+  each checkpoint the way it was trained.
+- The defaults (p = 0, no null token) reproduce M09 training and scoring bit for bit.
+
+The headline rows stay the complete-input checkpoint; the dropout-trained model is a
+comparison, scored on the same folds and run through the same failure harness.
 
 ### 7.2 Fairness audit
 
