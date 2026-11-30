@@ -199,9 +199,7 @@ def main() -> None:
     estimated_total = int(estimates["estimated_bytes"].sum())
     if not oversized.empty:
         names = ", ".join(oversized["scenario"].astype(str))
-        parser.error(
-            f"estimated query exceeds {args.max_bytes_billed_gib:g} GiB cap: {names}"
-        )
+        parser.error(f"estimated query exceeds {args.max_bytes_billed_gib:g} GiB cap: {names}")
     if estimated_total > maximum_total_bytes_billed:
         parser.error(
             "estimated total exceeds "
