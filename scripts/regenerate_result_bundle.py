@@ -52,9 +52,20 @@ CALIBRATION_CONDITIONS = ("full", "echo_dropped", "ecg_dropped")
 # The committed fairness artifact stratifies these two; keep it that way unless the team
 # decides otherwise, so the rerun differs from the old file only in its inputs.
 FAIRNESS_CONDITIONS = ("full", "echo_dropped")
-# Bundle files that are not computed from the manifest and so carry no manifest hash.
-NO_MANIFEST_HASH = frozenset({"cohort_sensitivity.json"})
+# Bundle files that are not computed from the manifest and so carry no manifest hash,
+# with the reason the check prints for each.
+NO_MANIFEST_HASH = {
+    "cohort_sensitivity.json": "BigQuery cohort counts, not computed from a manifest",
+}
 HASH_KEYS = ("manifest_sha256", "input_sha256")
+# Five-fold files from #86. They are written by make_kfold_splits.py / run_kfold_cv.py, not
+# by this pipeline, and their per-fold ``manifest_sha256`` values name the fold parquets,
+# not the root cohort. They are traced to the root instead of searched for its hash:
+# kfold_manifest.json through its top-level ``input_sha256``, and kfold_results.json through
+# ``provenance.kfold_manifest_sha256``, which must be the hash of the kfold_manifest.json
+# sitting next to it.
+KFOLD_MANIFEST = "kfold_manifest.json"
+KFOLD_RESULTS = "kfold_results.json"
 
 
 class ManifestError(SystemExit):
@@ -174,16 +185,57 @@ def _hash_values(obj: Any) -> set[str]:
     return found
 
 
-def check_bundle_provenance(out: Path, manifest_sha256: str) -> list[str]:
-    """Every bundle JSON computed from a manifest must name this one, and none the legacy."""
-    problems = []
+def _trace_kfold_manifest(payload: dict, manifest_sha256: str) -> tuple[bool, str]:
+    root = payload.get("input_sha256")
+    if root == manifest_sha256:
+        return True, f"traced: input_sha256 is {manifest_sha256[:8]}… (per-fold hashes ignored)"
+    shown = f"{root[:8]}…" if isinstance(root, str) else "missing"
+    return False, f"input_sha256 is {shown}, not manifest {manifest_sha256[:8]}…"
+
+
+def _trace_kfold_results(out: Path, payload: dict, manifest_sha256: str) -> tuple[bool, str]:
+    recorded = (payload.get("provenance") or {}).get("kfold_manifest_sha256")
+    sibling = out / KFOLD_MANIFEST
+    if not isinstance(recorded, str):
+        return False, "provenance.kfold_manifest_sha256 is missing"
+    if not sibling.is_file():
+        return False, f"cannot trace: {KFOLD_MANIFEST} is not in {out}"
+    if sha256_file(sibling) != recorded:
+        return False, f"provenance.kfold_manifest_sha256 does not match {KFOLD_MANIFEST}"
+    ok, _ = _trace_kfold_manifest(json.loads(sibling.read_text()), manifest_sha256)
+    if not ok:
+        return False, f"traced to {KFOLD_MANIFEST}, which does not trace to the manifest"
+    return True, f"traced: via {KFOLD_MANIFEST} to {manifest_sha256[:8]}…"
+
+
+def provenance_report(out: Path, manifest_sha256: str) -> list[tuple[str, bool, str]]:
+    """``(file, ok, how)`` for every bundle JSON.
+
+    A file passes when it names ``manifest_sha256`` directly, traces to it (the #86 k-fold
+    files), or is on the named exemption list. Naming the legacy manifest anywhere fails.
+    """
+    report = []
     for path in sorted(out.glob("*.json")):
-        hashes = _hash_values(json.loads(path.read_text()))
+        payload = json.loads(path.read_text())
+        hashes = _hash_values(payload)
         if LEGACY_MANIFEST_SHA256 in hashes:
-            problems.append(f"{path.name}: still names the legacy manifest")
-        elif path.name not in NO_MANIFEST_HASH and manifest_sha256 not in hashes:
-            problems.append(f"{path.name}: does not name manifest {manifest_sha256[:8]}…")
-    return problems
+            report.append((path.name, False, "still names the legacy manifest"))
+        elif path.name in NO_MANIFEST_HASH:
+            report.append((path.name, True, f"exempt: {NO_MANIFEST_HASH[path.name]}"))
+        elif path.name == KFOLD_MANIFEST:
+            report.append((path.name, *_trace_kfold_manifest(payload, manifest_sha256)))
+        elif path.name == KFOLD_RESULTS:
+            report.append((path.name, *_trace_kfold_results(out, payload, manifest_sha256)))
+        elif manifest_sha256 in hashes:
+            report.append((path.name, True, f"names {manifest_sha256[:8]}…"))
+        else:
+            report.append((path.name, False, f"does not name manifest {manifest_sha256[:8]}…"))
+    return report
+
+
+def check_bundle_provenance(out: Path, manifest_sha256: str) -> list[str]:
+    """Every bundle JSON computed from a manifest must trace to this one, and none the legacy."""
+    return [f"{name}: {how}" for name, ok, how in provenance_report(out, manifest_sha256) if not ok]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -223,11 +275,17 @@ def main(argv: list[str] | None = None) -> int:
         subprocess.run(cmd, check=True)
 
     out = Path(args.out)
-    problems = verify_sums(out / "SHA256SUMS") + check_bundle_provenance(out, digest)
+    report = provenance_report(out, digest)
+    print("\nprovenance:")
+    for name, ok, how in report:
+        print(f"  {'ok  ' if ok else 'FAIL'} {name}: {how}")
+    problems = verify_sums(out / "SHA256SUMS") + [
+        f"{name}: {how}" for name, ok, how in report if not ok
+    ]
     if problems:
         print("\nbundle check FAILED:\n  " + "\n  ".join(problems))
         return 1
-    print(f"\nbundle check passed: SHA256SUMS verifies and every JSON names {digest[:8]}…")
+    print(f"\nbundle check passed: SHA256SUMS verifies and every JSON traces to {digest[:8]}…")
     return 0
 
 
