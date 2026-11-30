@@ -22,7 +22,7 @@ dependencies = [
 dev = [
     "pytest",
     "pre-commit",
-    "ruff",
+    "ruff==0.17.6",
 ]
 ecg = [
     "huggingface_hub>=0.23",

@@ -46,5 +46,6 @@ dist/
 
 # OS/editor files
 .DS_Store
+._*
 Thumbs.db
 .vscode/
