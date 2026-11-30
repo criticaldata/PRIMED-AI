@@ -36,7 +36,11 @@ from primed_ai.utils.run_manifest import save_run_metadata
 
 PROBES = ("ecg", "echo", "concat", "fused")
 DROPOUT_PROBE = "fused_dropout"
-DEFAULT_DROPOUT_GRID = (0.1, 0.2, 0.3, 0.5)
+# Every rate stays below 0.5, so complete pairs remain in training (1 - 2p of samples).
+DEFAULT_DROPOUT_GRID = (0.1, 0.2, 0.3)
+SWEEP_SELECTION_RULE = (
+    "lowest mean val MAE over full, echo_dropped and ecg_dropped; ties to the smaller rate"
+)
 CONDITIONS = ("full", "echo_dropped", "ecg_dropped")
 
 CHECKPOINT_FILES = {
@@ -53,10 +57,10 @@ def _parse_grid(text: str) -> tuple[float, ...]:
         grid = tuple(sorted({float(x) for x in text.split(",") if x.strip()}))
     except ValueError as e:
         raise argparse.ArgumentTypeError(f"bad --dropout-grid {text!r}: {e}") from e
-    if not grid or any(not 0.0 < p <= 0.5 for p in grid):
+    if not grid or any(not 0.0 < p < 0.5 for p in grid):
         raise argparse.ArgumentTypeError(
-            f"--dropout-grid values must lie in (0, 0.5], got {text!r} — a sample never "
-            "loses both branches, so each branch can be dropped at most half the time"
+            f"--dropout-grid values must lie in (0, 0.5), got {text!r} — a sample never "
+            "loses both branches, so at 0.5 no training sample would keep both"
         )
     return grid
 
@@ -67,6 +71,7 @@ def _val_row(p: float, res: dict, checkpoint: Path) -> dict:
         metrics = res["val"][condition]
         row[f"val_{condition}_mae"] = metrics["mae"]
         row[f"val_{condition}_ef40_auroc"] = metrics["ef40_auroc"]
+    row["val_combined_mae"] = sum(row[f"val_{c}_mae"] for c in CONDITIONS) / len(CONDITIONS)
     return row
 
 
@@ -82,10 +87,11 @@ def sweep_modality_dropout(
     epochs: int,
     seed: int,
 ) -> dict:
-    """Train one fused probe per dropout rate and keep the best on val full-input MAE.
+    """Train one fused probe per dropout rate and keep the best on combined val MAE.
 
-    Selection uses the full-input metric only, the same rule the M09 checkpoint was picked
-    by, so the masked metrics are not tuned on; they are recorded per rate so the cost to
+    Both the epoch within each run and the rate across runs are selected on the mean
+    validation MAE over full, echo-dropped and ECG-dropped input, since the model is
+    trained for all three. Per-condition metrics are recorded per rate so the cost to
     complete inputs and the gain under a missing branch can be read side by side. Ties go
     to the smaller rate.
     """
@@ -107,7 +113,7 @@ def sweep_modality_dropout(
         results[p] = res
         rows.append(_val_row(p, res, run_dir / CHECKPOINT_FILES["fused"]))
 
-    best = min(rows, key=lambda r: (r["val_full_mae"], r["modality_dropout"]))
+    best = min(rows, key=lambda r: (r["val_combined_mae"], r["modality_dropout"]))
     selected = best["modality_dropout"]
     selected_dir = out_dir / "sweep" / f"p{selected:g}"
     for name in (CHECKPOINT_FILES["fused"], "results.json"):
@@ -116,7 +122,7 @@ def sweep_modality_dropout(
     sweep = {
         "task": "M13_modality_dropout_sweep",
         "issue": 103,
-        "selection_rule": "lowest val full-input MAE; ties to the smaller dropout rate",
+        "selection_rule": SWEEP_SELECTION_RULE,
         "null_tokens": null_tokens,
         "grid": list(grid),
         "seed": seed,
@@ -208,14 +214,16 @@ def main() -> None:
         type=float,
         default=0.0,
         help="M13: per-sample probability of dropping each branch while training the "
-        "`fused` probe, never both (so at most 0.5). 0 keeps M09 training unchanged.",
+        "`fused` probe, never both, below 0.5 so complete pairs remain. 0 keeps M09 "
+        "training unchanged; above 0 the checkpoint is selected on mean val MAE over "
+        "full and both masked conditions.",
     )
     ap.add_argument(
         "--null-tokens",
         action="store_true",
         help="M13: replace a dropped branch with a learned per-branch token instead of "
-        "zeros, in training and in the masked evaluation conditions. Applies to `fused` "
-        "and `fused_dropout`.",
+        "zeros, in training and in the masked evaluation conditions. Applies to "
+        "`fused_dropout`, and to `fused` only with --modality-dropout > 0.",
     )
     ap.add_argument(
         "--dropout-grid",
@@ -225,8 +233,14 @@ def main() -> None:
         f"(default {','.join(f'{p:g}' for p in DEFAULT_DROPOUT_GRID)}).",
     )
     args = ap.parse_args()
-    if not 0.0 <= args.modality_dropout <= 0.5:
-        ap.error(f"--modality-dropout must be in [0, 0.5], got {args.modality_dropout}")
+    if not 0.0 <= args.modality_dropout < 0.5:
+        ap.error(f"--modality-dropout must be in [0, 0.5), got {args.modality_dropout}")
+    trains_fused = args.probe in ("fused", "all")
+    if args.null_tokens and trains_fused and args.modality_dropout == 0:
+        ap.error(
+            "--null-tokens needs --modality-dropout > 0 for the `fused` probe: with no "
+            "branch dropped in training the tokens get no gradient"
+        )
 
     if not Path(args.manifest).exists():
         raise SystemExit(
@@ -279,6 +293,7 @@ def main() -> None:
     if "fused" in selected and (args.modality_dropout > 0 or args.null_tokens):
         metadata["fused_modality_dropout"] = args.modality_dropout
         metadata["fused_null_tokens"] = args.null_tokens
+        metadata["fused_checkpoint_selection"] = summary["fused"]["checkpoint_selection"]
     if DROPOUT_PROBE in selected:
         sweep = summary[DROPOUT_PROBE]["sweep"]
         metadata["fused_dropout"] = {
@@ -286,6 +301,11 @@ def main() -> None:
             "grid": sweep["grid"],
             "selected_modality_dropout": sweep["selected_modality_dropout"],
             "selection_rule": sweep["selection_rule"],
+            "selected_val_combined_mae": next(
+                r["val_combined_mae"]
+                for r in sweep["rows"]
+                if r["modality_dropout"] == sweep["selected_modality_dropout"]
+            ),
         }
     save_run_metadata(out_root, metadata)
     print(f"\nwrote {out_root / 'summary.json'} and {out_root / 'run_metadata.json'}")

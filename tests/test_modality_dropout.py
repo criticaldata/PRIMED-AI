@@ -349,7 +349,7 @@ def _cli(*args):
     )
 
 
-def test_cli_sweep_selects_on_val_full_mae_and_records_masked_metrics(tmp_path):
+def test_cli_sweep_selects_on_combined_val_mae_and_records_masked_metrics(tmp_path):
     path = _manifest(tmp_path / "m.parquet")
     out = tmp_path / "probes"
     _cli(
@@ -374,8 +374,11 @@ def test_cli_sweep_selects_on_val_full_mae_and_records_masked_metrics(tmp_path):
     for row in rows.values():
         for condition in ("full", "echo_dropped", "ecg_dropped"):
             assert f"val_{condition}_mae" in row and f"val_{condition}_ef40_auroc" in row
-    best = min(rows.values(), key=lambda r: (r["val_full_mae"], r["modality_dropout"]))
+        mean = sum(row[f"val_{c}_mae"] for c in ("full", "echo_dropped", "ecg_dropped")) / 3
+        assert row["val_combined_mae"] == pytest.approx(mean)
+    best = min(rows.values(), key=lambda r: (r["val_combined_mae"], r["modality_dropout"]))
     assert sweep["selected_modality_dropout"] == best["modality_dropout"]
+    assert sweep["selection_rule"].startswith("lowest mean val MAE over full")
 
     # the selected checkpoint is the one copied up, and it carries its null tokens
     kept = out / "fused_dropout" / "cross_attn_fused.pt"
@@ -386,12 +389,22 @@ def test_cli_sweep_selects_on_val_full_mae_and_records_masked_metrics(tmp_path):
     assert meta["probes"] == ["fused_dropout"]
     assert meta["fused_dropout"]["selected_modality_dropout"] == sweep["selected_modality_dropout"]
     assert meta["fused_dropout"]["null_tokens"] is True
+    assert meta["fused_dropout"]["selected_val_combined_mae"] == pytest.approx(
+        best["val_combined_mae"]
+    )
+    kept_results = json.loads((out / "fused_dropout" / "results.json").read_text())
+    assert kept_results["checkpoint_selection"] == "combined"
     assert meta["checkpoint_sha256"]["fused_dropout"] is not None
 
 
-def test_cli_rejects_a_dropout_rate_above_half(tmp_path):
+def test_cli_rejects_a_dropout_rate_of_half_or_more(tmp_path):
     path = _manifest(tmp_path / "m.parquet")
-    for flag, value in (("--dropout-grid", "0.2,0.6"), ("--modality-dropout", "0.7")):
+    for flag, value in (
+        ("--dropout-grid", "0.2,0.5"),
+        ("--dropout-grid", "0.2,0.6"),
+        ("--modality-dropout", "0.5"),
+        ("--modality-dropout", "0.7"),
+    ):
         proc = subprocess.run(
             [sys.executable, "scripts/train_probes.py", "--manifest", str(path), flag, value],
             capture_output=True,
@@ -399,6 +412,32 @@ def test_cli_rejects_a_dropout_rate_above_half(tmp_path):
         )
         assert proc.returncode == 2
         assert "0.5" in proc.stderr
+
+
+def test_default_dropout_grid_stays_below_half():
+    import train_probes  # scripts/ is on sys.path via conftest
+
+    assert train_probes.DEFAULT_DROPOUT_GRID == (0.1, 0.2, 0.3)
+
+
+@pytest.mark.parametrize("probe", ["fused", "all"])
+def test_cli_rejects_null_tokens_without_dropout(tmp_path, probe):
+    path = _manifest(tmp_path / "m.parquet")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "scripts/train_probes.py",
+            "--manifest",
+            str(path),
+            "--probe",
+            probe,
+            "--null-tokens",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 2
+    assert "--null-tokens needs --modality-dropout > 0" in proc.stderr
 
 
 def test_m10_run_metadata_has_no_m13_keys(tmp_path):
