@@ -228,17 +228,23 @@ unstable. The five-fold run in #86 shows it is (echo-dropped MAE `17.83 ± 4.44`
 folds against `9.36 ± 0.26` full), so M13 (#103) adds them as an option:
 
 - `--probe fused_dropout` in `scripts/train_probes.py` trains the fused probe with branch
-  dropout at each rate in `--dropout-grid` (default 0.1, 0.2, 0.3, 0.5). Each training
-  sample loses echo with probability p and ECG with probability p, never both, so p ≤ 0.5;
-  at p = 0.5 no training sample is complete. The rate with the lowest validation
-  full-input MAE is kept, and the masked validation metrics for every rate are recorded
-  beside it in `fused_dropout/sweep.json`.
+  dropout at each rate in `--dropout-grid` (default 0.1, 0.2, 0.3). Each training
+  sample loses echo with probability p and ECG with probability p, never both, and stays
+  complete with probability 1 − 2p. p must be below 0.5, because at 0.5 no training sample
+  would be complete.
+- A dropout-trained model is selected on the mean validation MAE over full, echo-dropped
+  and ECG-dropped input, both for the epoch within a run and for the rate across the sweep
+  (ties go to the smaller rate). The model is trained for all three conditions, so
+  selecting on full input alone would ignore what it was trained for. Per-condition
+  validation metrics for every rate are recorded in `fused_dropout/sweep.json`.
 - `--null-tokens` replaces a dropped branch with a learned per-branch token
   (zero-initialised) instead of zeros, in training and in the masked evaluation
-  conditions. Whether a checkpoint has null tokens is read off its state dict, so
+  conditions. It requires p > 0: with no branch dropped the tokens get no gradient and
+  would stay at zero. Whether a checkpoint has null tokens is read off its state dict, so
   `evaluate_missing_modality.py`, the fairness audit and `diagnose_baseline_gap.py` mask
   each checkpoint the way it was trained.
-- The defaults (p = 0, no null token) reproduce M09 training and scoring bit for bit.
+- The defaults (p = 0, no null token, full-input selection) reproduce M09 training and
+  scoring bit for bit.
 
 The headline rows stay the complete-input checkpoint; the dropout-trained model is a
 comparison, scored on the same folds and run through the same failure harness.
