@@ -16,8 +16,8 @@ provenance again:
   6. diagnose_baseline_gap      -> results/baseline_gap.json
   7. run_failure_analysis       -> results/failure/ (ridge) and results/failure_fused/
   8. export_result_bundle       -> docs/results/ + SHA256SUMS
-  9. verify: the `shasum -c docs/results/SHA256SUMS` equivalent, and every bundle JSON
-     that names a manifest must name this one
+  9. verify: the `shasum -c docs/results/SHA256SUMS` equivalent, and every JSON this
+     runner regenerates must exist and name this manifest
 
 Every stage is a subprocess on the existing script, with the flags the README documents,
 so this adds no second implementation of anything. Run from the repo root:
@@ -25,7 +25,8 @@ so this adds no second implementation of anything. Run from the repo root:
   python scripts/regenerate_result_bundle.py --manifest data/processed/echo_hubert_manifest.parquet
 
 `--dry-run` prints the commands without running them. `--skip-train` reuses the current
-checkpoints (only valid if they were trained on this same manifest).
+checkpoints, and refuses unless the `run_metadata.json` that train_probes.py wrote next to
+them records this same manifest.
 """
 
 from __future__ import annotations
@@ -52,20 +53,20 @@ CALIBRATION_CONDITIONS = ("full", "echo_dropped", "ecg_dropped")
 # The committed fairness artifact stratifies these two; keep it that way unless the team
 # decides otherwise, so the rerun differs from the old file only in its inputs.
 FAIRNESS_CONDITIONS = ("full", "echo_dropped")
-# Bundle files that are not computed from the manifest and so carry no manifest hash,
-# with the reason the check prints for each.
-NO_MANIFEST_HASH = {
-    "cohort_sensitivity.json": "BigQuery cohort counts, not computed from a manifest",
-}
 HASH_KEYS = ("manifest_sha256", "input_sha256")
-# Five-fold files from #86. They are written by make_kfold_splits.py / run_kfold_cv.py, not
-# by this pipeline, and their per-fold ``manifest_sha256`` values name the fold parquets,
-# not the root cohort. They are traced to the root instead of searched for its hash:
-# kfold_manifest.json through its top-level ``input_sha256``, and kfold_results.json through
-# ``provenance.kfold_manifest_sha256``, which must be the hash of the kfold_manifest.json
-# sitting next to it.
-KFOLD_MANIFEST = "kfold_manifest.json"
-KFOLD_RESULTS = "kfold_results.json"
+# Exactly the JSONs export_result_bundle.py writes from this pipeline's stages. Only these
+# are checked against the input manifest. Other files in docs/results/ come from other
+# pipelines (cohort_sensitivity.json from BigQuery, the #86 k-fold files, #114's
+# valve_label_audit.json, ...) and are reported as "not regenerated here", so a file added
+# by another PR can't fail a run that succeeded. Keep in step with export_result_bundle.py.
+REGENERATED_JSON = (
+    "missing_modality.metrics.json",
+    "fairness_metrics.json",
+    *(f"calibration_{cond}.json" for cond in CALIBRATION_CONDITIONS),
+    "baseline_gap.json",
+    "failure_report.ridge.json",
+    "failure_report.fused.json",
+)
 
 
 class ManifestError(SystemExit):
@@ -185,56 +186,38 @@ def _hash_values(obj: Any) -> set[str]:
     return found
 
 
-def _trace_kfold_manifest(payload: dict, manifest_sha256: str) -> tuple[bool, str]:
-    root = payload.get("input_sha256")
-    if root == manifest_sha256:
-        return True, f"traced: input_sha256 is {manifest_sha256[:8]}… (per-fold hashes ignored)"
-    shown = f"{root[:8]}…" if isinstance(root, str) else "missing"
-    return False, f"input_sha256 is {shown}, not manifest {manifest_sha256[:8]}…"
-
-
-def _trace_kfold_results(out: Path, payload: dict, manifest_sha256: str) -> tuple[bool, str]:
-    recorded = (payload.get("provenance") or {}).get("kfold_manifest_sha256")
-    sibling = out / KFOLD_MANIFEST
-    if not isinstance(recorded, str):
-        return False, "provenance.kfold_manifest_sha256 is missing"
-    if not sibling.is_file():
-        return False, f"cannot trace: {KFOLD_MANIFEST} is not in {out}"
-    if sha256_file(sibling) != recorded:
-        return False, f"provenance.kfold_manifest_sha256 does not match {KFOLD_MANIFEST}"
-    ok, _ = _trace_kfold_manifest(json.loads(sibling.read_text()), manifest_sha256)
-    if not ok:
-        return False, f"traced to {KFOLD_MANIFEST}, which does not trace to the manifest"
-    return True, f"traced: via {KFOLD_MANIFEST} to {manifest_sha256[:8]}…"
-
-
 def provenance_report(out: Path, manifest_sha256: str) -> list[tuple[str, bool, str]]:
-    """``(file, ok, how)`` for every bundle JSON.
+    """``(file, ok, how)`` for each regenerated JSON, then for every other JSON in ``out``.
 
-    A file passes when it names ``manifest_sha256`` directly, traces to it (the #86 k-fold
-    files), or is on the named exemption list. Naming the legacy manifest anywhere fails.
+    A regenerated file passes only if it exists, names ``manifest_sha256`` and does not name
+    the legacy manifest. Any other file is not checked against the manifest, but naming the
+    legacy manifest still fails it.
     """
     report = []
-    for path in sorted(out.glob("*.json")):
-        payload = json.loads(path.read_text())
-        hashes = _hash_values(payload)
+    for name in REGENERATED_JSON:
+        path = out / name
+        if not path.is_file():
+            report.append((name, False, "not written by this run"))
+            continue
+        hashes = _hash_values(json.loads(path.read_text()))
         if LEGACY_MANIFEST_SHA256 in hashes:
-            report.append((path.name, False, "still names the legacy manifest"))
-        elif path.name in NO_MANIFEST_HASH:
-            report.append((path.name, True, f"exempt: {NO_MANIFEST_HASH[path.name]}"))
-        elif path.name == KFOLD_MANIFEST:
-            report.append((path.name, *_trace_kfold_manifest(payload, manifest_sha256)))
-        elif path.name == KFOLD_RESULTS:
-            report.append((path.name, *_trace_kfold_results(out, payload, manifest_sha256)))
+            report.append((name, False, "still names the legacy manifest"))
         elif manifest_sha256 in hashes:
-            report.append((path.name, True, f"names {manifest_sha256[:8]}…"))
+            report.append((name, True, f"names {manifest_sha256[:8]}…"))
         else:
-            report.append((path.name, False, f"does not name manifest {manifest_sha256[:8]}…"))
+            report.append((name, False, f"does not name manifest {manifest_sha256[:8]}…"))
+    for path in sorted(out.glob("*.json")):
+        if path.name in REGENERATED_JSON:
+            continue
+        if LEGACY_MANIFEST_SHA256 in _hash_values(json.loads(path.read_text())):
+            report.append((path.name, False, "still names the legacy manifest"))
+        else:
+            report.append((path.name, True, "not regenerated here"))
     return report
 
 
 def check_bundle_provenance(out: Path, manifest_sha256: str) -> list[str]:
-    """Every bundle JSON computed from a manifest must trace to this one, and none the legacy."""
+    """Failures from ``provenance_report``, one ``"file: reason"`` string each."""
     return [f"{name}: {how}" for name, ok, how in provenance_report(out, manifest_sha256) if not ok]
 
 
@@ -285,7 +268,9 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         print("\nbundle check FAILED:\n  " + "\n  ".join(problems))
         return 1
-    print(f"\nbundle check passed: SHA256SUMS verifies and every JSON traces to {digest[:8]}…")
+    print(
+        f"\nbundle check passed: SHA256SUMS verifies and every regenerated JSON names {digest[:8]}…"
+    )
     return 0
 
 
