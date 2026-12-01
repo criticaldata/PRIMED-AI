@@ -374,3 +374,57 @@ def test_replace_manifest_validates_before_writing(tmp_path):
             base_manifest_path=base_path, echo_embeddings_path=echo_path, **outputs
         )
     _assert_nothing_written(outputs)
+
+
+# Tracebacks get pasted into issues and PRs, so errors report counts, never MIMIC ids.
+_SUBJECTS = [17654321, 18765432]
+_ECHO_STUDIES = [91234567, 92345678]
+
+
+def test_unmatched_replacement_error_reports_counts_not_ids(tmp_path):
+    base_path, echo_path, outputs = _write_replacement_inputs(
+        tmp_path,
+        base_overrides={"subject_id": _SUBJECTS, "echo_study_id": _ECHO_STUDIES},
+        echo_rows={
+            "subject_id": [_SUBJECTS[0]],
+            "echo_study_id": [_ECHO_STUDIES[0]],
+            "n_echo_clips": [5],
+            "echo_embedding": [[9.0, 9.0]],
+            "echo_model": ["clip"],
+        },
+    )
+
+    with pytest.raises(ValueError) as excinfo:
+        replace_manifest_echo_embeddings(
+            base_manifest_path=base_path, echo_embeddings_path=echo_path, **outputs
+        )
+    message = str(excinfo.value)
+    assert "1 of 2 base manifest rows have no replacement" in message
+    assert "(1 subject(s))" in message
+    for value in [*_SUBJECTS, *_ECHO_STUDIES]:
+        assert str(value) not in message
+    _assert_nothing_written(outputs)
+
+
+def test_leakage_error_reports_counts_not_ids(tmp_path):
+    base_path, echo_path, outputs = _write_replacement_inputs(
+        tmp_path,
+        base_overrides={"subject_id": [_SUBJECTS[0]] * 2, "echo_study_id": _ECHO_STUDIES},
+        echo_rows={
+            "subject_id": [_SUBJECTS[0]] * 2,
+            "echo_study_id": _ECHO_STUDIES,
+            "n_echo_clips": [5, 4],
+            "echo_embedding": [[9.0, 9.0], [8.0, 8.0]],
+            "echo_model": ["clip", "clip"],
+        },
+    )
+
+    with pytest.raises(ValueError) as excinfo:
+        replace_manifest_echo_embeddings(
+            base_manifest_path=base_path, echo_embeddings_path=echo_path, **outputs
+        )
+    message = str(excinfo.value)
+    assert "1 subject(s) appear in more than one split" in message
+    for value in [*_SUBJECTS, *_ECHO_STUDIES]:
+        assert str(value) not in message
+    _assert_nothing_written(outputs)

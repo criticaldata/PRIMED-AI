@@ -567,12 +567,14 @@ def replace_manifest_echo_embeddings(
         raise ValueError(
             f"Replacement changed the row count: base has {len(base)}, result has {len(manifest)}"
         )
-    unmatched = manifest.loc[~manifest["has_echo_embedding"], ["subject_id", "echo_study_id"]]
-    if not unmatched.empty:
-        preview = unmatched.head(10).to_dict(orient="records")
+    # Counts only: tracebacks get pasted into issues and PRs, and these are MIMIC ids.
+    n_unmatched = int((~manifest["has_echo_embedding"]).sum())
+    if n_unmatched:
+        n_subjects = int(manifest.loc[~manifest["has_echo_embedding"], "subject_id"].nunique())
         raise ValueError(
-            f"{len(unmatched)} of {len(base)} base manifest rows have no replacement echo "
-            f"embedding, e.g. {preview}"
+            f"{n_unmatched} of {len(base)} base manifest rows have no replacement echo "
+            f"embedding ({n_subjects} subject(s)). Check that the replacement table covers "
+            "every echo_study_id in the base manifest."
         )
 
     # Validate (leakage, duplicates, counts) before anything is written, so a bad
@@ -649,8 +651,9 @@ def summarize_manifest(manifest: pd.DataFrame) -> dict[str, Any]:
         "split_counts": {str(key): int(value) for key, value in split_counts.items()},
     }
     if summary["subject_split_leakage_count"]:
+        # Counts only in the message; the ids stay in the returned summary for local use.
         raise ValueError(
-            "Subject leakage across splits detected for "
-            f"{summary['subject_split_leakage_subject_ids'][:10]}"
+            "Subject leakage across splits detected: "
+            f"{summary['subject_split_leakage_count']} subject(s) appear in more than one split."
         )
     return summary
