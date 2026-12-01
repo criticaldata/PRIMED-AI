@@ -386,7 +386,11 @@ def test_cli_sweep_selects_on_combined_val_mae_and_records_masked_metrics(tmp_pa
     assert "echo_null" in _state(kept)
 
     meta = json.loads((out / "run_metadata.json").read_text())
+    assert meta["task"] == sweep["task"] == "M13_modality_dropout_sweep"
     assert meta["probes"] == ["fused_dropout"]
+    # every rate's checkpoint is kept, not only the selected copy
+    for p in sweep["grid"]:
+        assert (out / "fused_dropout" / "sweep" / f"p{p:g}" / "cross_attn_fused.pt").is_file()
     assert meta["fused_dropout"]["selected_modality_dropout"] == sweep["selected_modality_dropout"]
     assert meta["fused_dropout"]["null_tokens"] is True
     assert meta["fused_dropout"]["selected_val_combined_mae"] == pytest.approx(
@@ -445,4 +449,25 @@ def test_m10_run_metadata_has_no_m13_keys(tmp_path):
     out = tmp_path / "probes"
     _cli("--manifest", str(path), "--out-dir", str(out), "--probe", "fused", "--epochs", "1")
     meta = json.loads((out / "run_metadata.json").read_text())
+    assert meta["task"] == "M10_probe_training"
     assert not any(k.startswith("fused_") for k in meta)
+
+
+def test_fused_run_with_dropout_is_named_m13_in_metadata(tmp_path):
+    path = _manifest(tmp_path / "m.parquet")
+    out = tmp_path / "probes"
+    _cli(
+        "--manifest",
+        str(path),
+        "--out-dir",
+        str(out),
+        "--probe",
+        "fused",
+        "--epochs",
+        "1",
+        "--modality-dropout",
+        "0.2",
+    )
+    meta = json.loads((out / "run_metadata.json").read_text())
+    assert meta["task"] == "M13_modality_dropout_training"
+    assert meta["fused_modality_dropout"] == 0.2

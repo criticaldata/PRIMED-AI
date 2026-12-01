@@ -11,10 +11,13 @@ internal width is separate and stays a flag (``--fusion-dim``), since it is a ca
 choice rather than a property of the data.
 
 Modality-dropout training (M13, #103) is the ``fused_dropout`` probe: the fused probe is
-trained once per dropout rate in ``--dropout-grid``, and the rate with the lowest
-validation full-input MAE is kept, with the masked validation metrics recorded beside it
-in ``fused_dropout/sweep.json``. It writes to its own directory so the complete-input
-``fused`` checkpoint stays as the comparison row. ``all`` still means the four M10 probes.
+trained once per dropout rate in ``--dropout-grid``, and the rate with the lowest mean
+validation MAE over full, echo-dropped and ECG-dropped input is kept, with every rate's
+per-condition validation metrics recorded in ``fused_dropout/sweep.json``. Each rate's
+checkpoint stays under ``fused_dropout/sweep/p<rate>/`` on purpose: the fold comparison
+reads every rate, not only the selected one. The checkpoint at ``fused_dropout/`` is a copy
+of the selected rate's. It writes to its own directory so the complete-input ``fused``
+checkpoint stays as the comparison row. ``all`` still means the four M10 probes.
 
 Example:
   python scripts/train_probes.py --manifest data/processed/echo_hubert_manifest.parquet
@@ -94,6 +97,9 @@ def sweep_modality_dropout(
     trained for all three. Per-condition metrics are recorded per rate so the cost to
     complete inputs and the gain under a missing branch can be read side by side. Ties go
     to the smaller rate.
+
+    Every rate's checkpoint is kept under ``sweep/p<rate>/`` on purpose, so the per-rate
+    comparison across folds can be reported; the copy at ``out_dir`` is the selected one.
     """
     rows = []
     results = {}
@@ -135,6 +141,15 @@ def sweep_modality_dropout(
         **results[selected],
         "sweep": sweep,
     }
+
+
+def _metadata_task(selected: tuple[str, ...], modality_dropout: float) -> str:
+    """Name the run in ``run_metadata.json``: M13 when dropout training ran, else M10."""
+    if DROPOUT_PROBE in selected:
+        return "M13_modality_dropout_sweep"
+    if "fused" in selected and modality_dropout > 0:
+        return "M13_modality_dropout_training"
+    return "M10_probe_training"
 
 
 def _train(
@@ -273,7 +288,7 @@ def main() -> None:
 
     echo_dim, ecg_dim = manifest_io.dims(manifest_io.load(args.manifest))
     metadata = {
-        "task": "M10_probe_training",
+        "task": _metadata_task(selected, args.modality_dropout),
         "manifest": str(Path(args.manifest).resolve()),
         "manifest_sha256": sha256_file(args.manifest),
         "checkpoint_sha256": {
