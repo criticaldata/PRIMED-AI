@@ -295,10 +295,21 @@ gives the same three views, defined on the probability:
 
 `t` is chosen on validation with `choose_operating_threshold` (Youden's J, or the highest
 threshold meeting a target sensitivity) and travels in the report with its validation
-sensitivity, specificity and positive count; a bare number, including 0.5, is refused. The
-probabilities should be calibrated on validation first, and the report records how
-(`calibration`). `scripts/validate_harness.py` checks the mode against planted structure
-alongside the regression mode.
+sensitivity, specificity and positive count; a bare number, including 0.5, is refused, and a
+hand-built threshold whose rule is neither is flagged (`threshold_rule_nonstandard`). For
+Task B both rules are reported: target sensitivity 0.90 is primary, matching the screening
+framing of #106, with Youden beside it. Below `min_val_positives` validation positives
+(default 10) the threshold is refused rather than chosen on a handful of cases; an explicit
+override warns and is recorded as `low_val_positives`.
+
+Labels must be 0/1 with no missing values. A target with unlabelled rows (an ungraded valve)
+is filtered per target before scoring; a missing label is never read as a class.
+
+The silent margin defaults to 1.0 logit. Each dropout entry also reports the silent rate at
+0.5, 1.0 and 2.0 logits (`silent_by_margin`), so a result does not rest on one cut, as the
+regression mode states its δ and κ. The probabilities should be calibrated on validation
+first, and the report records how (`calibration`). `scripts/validate_harness.py` checks the
+mode against planted structure alongside the regression mode.
 
 ---
 
