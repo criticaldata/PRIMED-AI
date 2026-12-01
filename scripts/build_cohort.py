@@ -824,9 +824,7 @@ def main() -> None:
     log.info("Wrote funnel + flowchart to %s (and results/cohort_flow.csv)", out_dir)
 
     log.info("LVEF source breakdown (at LVEF-selection stage):")
-    lvef_src = run_lvef_breakdown(
-        client, cte_sql, maximum_bytes_billed=maximum_bytes_billed
-    )
+    lvef_src = run_lvef_breakdown(client, cte_sql, maximum_bytes_billed=maximum_bytes_billed)
     for r in lvef_src.itertuples(index=False):
         if r.excluded:
             log.info(
