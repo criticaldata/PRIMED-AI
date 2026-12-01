@@ -55,6 +55,9 @@ def test_echo_hubert_manifest_and_dataset(tmp_path):
             "sex": ["F", "M"],
             "age": [72, 65],
             "race": ["WHITE", "BLACK/AFRICAN AMERICAN"],
+            "lvef_measurement": ["lvef", "lvef"],
+            "lvef_upper": [40.0, np.nan],
+            "lvef_label_form": ["closed_range", "single_value"],
         }
     ).to_csv(cohort_path, index=False)
 
@@ -82,6 +85,9 @@ def test_echo_hubert_manifest_and_dataset(tmp_path):
     assert summary["echo_embedding_dim"] == 2
     assert summary["ecg_embedding_dim"] == 2
     assert manifest["ef_le_40"].tolist() == [True, False]
+    # the range columns from build_cohort reach the manifest unchanged (#117)
+    assert manifest["lvef_upper"].iloc[0] == 40.0 and pd.isna(manifest["lvef_upper"].iloc[1])
+    assert manifest["lvef_label_form"].tolist() == ["closed_range", "single_value"]
     assert "echo_embedding" not in pd.read_csv(metadata_out).columns
     assert json.loads(summary_out.read_text())["test_count"] == 1
 
