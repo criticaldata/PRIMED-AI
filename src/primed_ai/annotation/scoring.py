@@ -17,16 +17,11 @@ from primed_ai.annotation.sheets import (
 
 GATE = 40.0
 LARGE_DIFF = 10.0
-BAND_LOWER_EDGES = (30.0, 40.0, 50.0, 60.0)
-# (band excludes EF<=40, band excludes EF>40). 40-49 holds 40 itself, so it excludes neither
-# side and cannot cross the gate on its own -- only a point estimate can settle that band.
-BAND_SIDES = {
-    "<30": (False, True),
-    "30–39": (False, True),
-    "40–49": (False, False),
-    "50–59": (True, False),
-    "≥60": (True, False),
-}
+# without a point estimate, a label this far outside the reader's band is a large difference:
+# a band is 10 points wide, so this is the band-only version of the 10-point rule
+BAND_SLACK = 5.0
+_INF = float("inf")
+BAND_RANGES = dict(zip(EF_BANDS, ((-_INF, 29), (30, 40), (41, 49), (50, 59), (60, _INF))))
 
 
 def clean_band(value) -> str | None:
@@ -40,14 +35,17 @@ def clean_band(value) -> str | None:
 
 
 def label_band(lvef: float) -> str:
-    return EF_BANDS[int(np.searchsorted(BAND_LOWER_EDGES, lvef, side="right"))]
+    if lvef <= GATE:
+        return EF_BANDS[0] if lvef < 30 else EF_BANDS[1]
+    return EF_BANDS[2 + int(np.searchsorted((50.0, 60.0), lvef, side="right"))]
 
 
 def flag_reasons(row) -> list[str]:
     """Why a completed case goes to adjudication; empty when reader and label agree.
 
-    ``row`` holds the reader's answers plus ``recorded_lvef``. In report mode the transcribed
-    ``report_lvef`` stands in for a missing point estimate.
+    ``row`` holds the reader's answers plus ``recorded_lvef``. A point estimate decides when
+    there is one (in report mode the transcribed ``report_lvef`` stands in for it); otherwise
+    the band does.
     """
     label = float(row["recorded_lvef"])
     low_side = label <= GATE
@@ -59,15 +57,19 @@ def flag_reasons(row) -> list[str]:
     confidence = str(row.get("confidence") or "").strip().lower()
     match = str(row.get("label_matches_report") or "").strip().lower()
 
-    reasons = []
+    crossing = far = False
     if pd.notna(point):
         crossing = (float(point) <= GATE) != low_side
-    else:
-        no_low, no_high = BAND_SIDES[band] if band else (False, False)
-        crossing = no_low if low_side else no_high
+        far = abs(float(point) - label) >= LARGE_DIFF
+    elif band:
+        lo, hi = BAND_RANGES[band]
+        crossing = (hi <= GATE) != low_side
+        far = max(lo - label, label - hi) > BAND_SLACK
+
+    reasons = []
     if crossing:
         reasons.append("gate_crossing")
-    if pd.notna(point) and abs(float(point) - label) >= LARGE_DIFF:
+    if far:
         reasons.append("large_diff")
     if quality == "non-diagnostic" or confidence == "low" or match == "can't tell":
         reasons.append("low_confidence_or_nondiagnostic")
@@ -147,6 +149,11 @@ def clopper_pearson(k: int, n: int, alpha: float = 0.05) -> tuple[float, float]:
     return low, high
 
 
+def _count(df: pd.DataFrame) -> dict:
+    wrong = int((df["adjudicator_decision"] == "label_wrong").sum())
+    return {"n": len(df), "n_label_wrong": wrong}
+
+
 def _rate(df: pd.DataFrame) -> dict:
     n, k = len(df), int((df["adjudicator_decision"] == "label_wrong").sum())
     low, high = clopper_pearson(k, n)
@@ -204,6 +211,10 @@ def summarize(scored: pd.DataFrame, adjudication: pd.DataFrame) -> dict:
         )
 
     flags = df["flag_reason"].str.split(";").explode()
+    by_form = None
+    if "recorded_lvef_upper" in df.columns and df["recorded_lvef_upper"].notna().any():
+        ranged = df["recorded_lvef_upper"].notna()
+        by_form = {"single_value": _count(df[~ranged]), "low_end_of_range": _count(df[ranged])}
     return {
         "task": "label_audit_annotation_summary",
         "n_cases": len(df),
@@ -217,12 +228,10 @@ def summarize(scored: pd.DataFrame, adjudication: pd.DataFrame) -> dict:
         .sort_index()
         .to_dict(),
         "by_lvef_measurement": {
-            str(src): {
-                "n": len(grp),
-                "n_label_wrong": int((grp["adjudicator_decision"] == "label_wrong").sum()),
-            }
-            for src, grp in df.groupby("lvef_measurement")
+            str(src): _count(grp) for src, grp in df.groupby("lvef_measurement")
         },
+        # None when the key has no recorded range (the manifest carries no lvef_upper)
+        "by_label_form": by_form,
         "reader_vs_label_band_kappa_linear": kappa,
         "n_bands_compared": len(read),
         "notes": [

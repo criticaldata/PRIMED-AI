@@ -37,7 +37,7 @@ short-axis views if the apical views are poor or you want to confirm.
 | Column | What to enter |
 |---|---|
 | `case_id`, `study_ref` | Already filled in. Locked. |
-| `reader_ef_band` | Pick one: <30, 30–39, 40–49, 50–59, ≥60 |
+| `reader_ef_band` | Pick one: <30, 30–40, 41–49, 50–59, ≥60 |
 | `reader_ef_point` | Optional. One whole number from 5 to 85 (not a range), only if you are confident in it |
 | `image_quality` | good, adequate, poor, or non-diagnostic |
 | `confidence` | high, medium, or low: how sure you are of the band |
@@ -52,14 +52,17 @@ If you were sent the report-check version of the sheet, it has three more column
 
 ## Choosing a band
 
-Bands are in EF percentage points: below 30, 30 to 39, 40 to 49, 50 to 59, and 60 or above.
+Bands are in EF percentage points: below 30, 30 to 40, 41 to 49, 50 to 59, and 60 or above.
+They follow the guideline classes, so 40 itself belongs with reduced EF (30 to 40) and 41
+to 49 is mildly reduced.
 
 For a borderline case, pick the band you would put in a clinical report. Don't try to
 split the difference. Use the other two fields to say how unsure you are: give a point
 estimate (for example 40) and set confidence to medium or low.
 
-The line that matters most to us is 40%. If you think a study sits right on it, a point
-estimate helps us far more than the band alone.
+The line that matters most to us is 40%, and your band says which side of it you are on:
+30 to 40 means "40 or below", 41 to 49 means "above 40". The point estimate stays optional.
+Give one only if you would stand behind the number.
 
 ## When to mark non-diagnostic
 
@@ -80,7 +83,7 @@ through the cycle. Band <30, point estimate 20, quality adequate, confidence hig
 
 **Borderline.** Adequate images. Function looks mildly to moderately reduced, the apex and
 septum move less than the lateral wall, and you would hesitate between "about 40" and
-"40 to 45". Band 40–49, point estimate 40, quality adequate, confidence medium. In the
+"40 to 45". Band 30–40, point estimate 40, quality adequate, confidence medium. In the
 comment: "regional variation, EF near 40".
 
 ## Don't

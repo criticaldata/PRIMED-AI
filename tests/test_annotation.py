@@ -52,6 +52,7 @@ def _manifest(tmp_path, n=90):
             "ecg_study_id": np.arange(n) + 5000,
             "lvef": lvef,
             "lvef_measurement": "lvef",
+            "lvef_upper": np.where(np.arange(n) % 2 == 0, lvef + 5, np.nan),
             "ef_le_40": lvef <= 40,
             "sex": rng.choice(["F", "M"], n),
             "split": np.array(["train", "val", "test"])[np.arange(n) % 3],
@@ -132,6 +133,8 @@ def test_load_cases_aligns_predictions_to_manifest_rows(tmp_path):
     np.testing.assert_allclose(cases["prediction"], payload["predictions"]["full"]["prediction"])
     np.testing.assert_allclose(cases["residual"], cases["prediction"] - cases["recorded_lvef"])
     assert "sex" in cases.columns
+    # the high end of a reported range rides along when the manifest has it
+    assert cases["recorded_lvef_upper"].notna().sum() == 15
 
 
 def test_load_cases_refuses_predictions_that_do_not_match(tmp_path):
@@ -226,19 +229,27 @@ def test_report_mode_sheet_adds_the_report_columns():
 @pytest.mark.parametrize(
     "label, band, point, expected",
     [
-        (40.0, "30–39", None, []),
-        (40.0, "40–49", None, []),  # 40 is in the band and on the label's side
-        (40.0, "50–59", None, ["gate_crossing"]),
-        (41.0, "30–39", None, ["gate_crossing"]),
-        (41.0, "40–49", None, []),
-        (39.0, "40–49", None, []),  # band still admits 40; only a point can cross here
-        (39.0, "40–49", 45, ["gate_crossing"]),
-        (40.0, "40–49", 40, []),
-        (40.0, "40–49", 41, ["gate_crossing"]),
+        (40.0, "30–40", None, []),
+        (40.0, "41–49", None, ["gate_crossing"]),  # the band alone decides the gate
+        (40.0, "50–59", None, ["gate_crossing", "large_diff"]),
+        (41.0, "30–40", None, ["gate_crossing"]),
+        (41.0, "41–49", None, []),
+        (39.0, "41–49", 40, []),  # a point estimate overrides the band
+        (39.0, "41–49", 45, ["gate_crossing"]),
+        (40.0, "30–40", 41, ["gate_crossing"]),
         (55.0, "≥60", 65, ["large_diff"]),
         (55.0, "≥60", 64, []),
         (30.0, "50–59", 50, ["gate_crossing", "large_diff"]),
         (60.0, "50-59", None, []),  # ASCII hyphen typed by hand
+        # band only: a label more than 5 points outside the band is a large difference
+        (25.0, "41–49", None, ["gate_crossing", "large_diff"]),
+        (75.0, "50–59", None, ["large_diff"]),
+        (38.0, "<30", None, ["large_diff"]),
+        (41.0, "≥60", None, ["large_diff"]),
+        (55.0, "≥60", None, []),  # ">55%" is labelled 55; a reader saying >=60 agrees
+        (45.0, "50–59", None, []),
+        (65.0, "50–59", None, ["large_diff"]),
+        (64.0, "50–59", None, []),
     ],
 )
 def test_flag_rules(label, band, point, expected):
@@ -267,15 +278,20 @@ def test_low_confidence_and_nondiagnostic_are_flagged():
 
 
 def test_label_band_edges():
-    assert [scoring.label_band(v) for v in (29.9, 30, 39.9, 40, 49.9, 50, 60)] == [
+    assert [scoring.label_band(v) for v in (29.9, 30, 40, 40.5, 49.9, 50, 60)] == [
         "<30",
-        "30–39",
-        "30–39",
-        "40–49",
-        "40–49",
+        "30–40",
+        "30–40",
+        "41–49",
+        "41–49",
         "50–59",
         "≥60",
     ]
+    # the reader's band and the label's band agree on the gate, whatever the label
+    for v in np.arange(10, 90, 0.5):
+        assert (scoring.BAND_RANGES[scoring.label_band(v)][1] <= scoring.GATE) == (
+            v <= scoring.GATE
+        )
     with pytest.raises(ValueError):
         scoring.clean_band("45ish")
 
@@ -333,6 +349,7 @@ def test_score_roundtrip_through_the_sheets(tmp_path):
     assert summary["overall"]["n_indeterminate"] == 1
     assert summary["overall"]["error_rate"] == 0.02
     assert sum(s["n"] for s in summary["by_stratum"].values()) == 50
+    assert summary["by_label_form"] is None  # this key has no recorded range
     assert sum(s["n_label_wrong"] for s in summary["by_stratum"].values()) == 1
     assert sum(s["n_label_wrong"] for s in summary["by_lvef_measurement"].values()) == 1
     assert summary["error_types"] == {"transcription": 1}
@@ -341,6 +358,24 @@ def test_score_roundtrip_through_the_sheets(tmp_path):
     dumped = json.dumps(summary)
     assert not any(str(ref) in dumped for ref in sample["study_ref"])
     assert not any(case in dumped for case in sample["case_id"])
+
+
+def test_recorded_range_reaches_the_adjudicator_and_the_summary():
+    sample, _, _ = selection.select_cases(_cases())
+    # a quarter of the labels are the low end of a reported 5-point range
+    sample["recorded_lvef_upper"] = np.where(
+        np.arange(len(sample)) % 4 == 0, sample["recorded_lvef"] + 5, np.nan
+    )
+    scored = scoring.flag_cases(_completed(sample), sample)
+    flagged = scoring.adjudication_rows(scored)
+    assert flagged.loc[0, "recorded_lvef_upper"] == sample.loc[0, "recorded_lvef"] + 5
+    assert "recorded_lvef_upper" not in sheets.labeling_columns("visual")
+    assert "recorded_lvef_upper" not in sheets.labeling_columns("report")
+
+    flagged["adjudicator_decision"] = ["label_wrong", "label_correct", "indeterminate"]
+    forms = scoring.summarize(scored, flagged)["by_label_form"]
+    assert forms["low_end_of_range"] == {"n": 13, "n_label_wrong": 1}
+    assert forms["single_value"] == {"n": 37, "n_label_wrong": 0}
 
 
 def test_scoring_refuses_incomplete_sheets():

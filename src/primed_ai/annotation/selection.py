@@ -16,7 +16,9 @@ log = logging.getLogger(__name__)
 STRATA = ("near_threshold", "large_error", "random")
 PREDICTION_BLOCKS = {"test": "predictions", "val": "predictions_val"}
 KEY_COLUMNS = ("subject_id", "echo_study_id", "lvef", "lvef_measurement")
-DEMOGRAPHICS = ("sex", "age", "race")
+# lvef_upper is the high end of a reported range ("40-45%" is labelled 40). The cohort
+# builder does not write it to the manifest today; the key carries it when it is there.
+OPTIONAL_COLUMNS = ("lvef_upper", "sex", "age", "race")
 
 
 def _align(manifest_path: Path, payload: dict, split: str, source: str) -> pd.DataFrame:
@@ -63,8 +65,14 @@ def _align(manifest_path: Path, payload: dict, split: str, source: str) -> pd.Da
             f"({len(lvef)} predictions vs {len(rows)} rows, or the labels differ)."
         )
 
-    cols = [*KEY_COLUMNS, *(c for c in DEMOGRAPHICS if c in rows.columns)]
-    out = rows[cols].rename(columns={"echo_study_id": "study_ref", "lvef": "recorded_lvef"})
+    cols = [*KEY_COLUMNS, *(c for c in OPTIONAL_COLUMNS if c in rows.columns)]
+    out = rows[cols].rename(
+        columns={
+            "echo_study_id": "study_ref",
+            "lvef": "recorded_lvef",
+            "lvef_upper": "recorded_lvef_upper",
+        }
+    )
     out["prediction"] = np.asarray(block["prediction"], dtype=float).reshape(-1)
     out["residual"] = out["prediction"] - out["recorded_lvef"]
     return out

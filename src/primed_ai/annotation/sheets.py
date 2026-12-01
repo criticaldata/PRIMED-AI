@@ -25,7 +25,9 @@ log = logging.getLogger(__name__)
 
 GUIDE = "docs/annotation/annotator_guide.md"
 
-EF_BANDS = ("<30", "30–39", "40–49", "50–59", "≥60")
+# guideline classes: 30–40 is the top of EF<=40 and 41–49 is mildly reduced, so the band
+# alone says which side of the gate the reader is on
+EF_BANDS = ("<30", "30–40", "41–49", "50–59", "≥60")
 IMAGE_QUALITY = ("good", "adequate", "poor", "non-diagnostic")
 CONFIDENCE = ("high", "medium", "low")
 REPORT_MATCH = ("yes", "no", "can't tell")
@@ -59,6 +61,7 @@ ADJUDICATION_COLUMNS = (
     "case_id",
     "study_ref",
     "recorded_lvef",
+    "recorded_lvef_upper",
     "lvef_measurement",
     "reader_ef_band",
     "reader_ef_point",
@@ -72,7 +75,14 @@ ADJUDICATION_COLUMNS = (
     "date",
 )
 # What the reader must never be shown; the tests hold the labeling sheet to this.
-BLINDED_COLUMNS = ("recorded_lvef", "lvef", "prediction", "residual", "stratum")
+BLINDED_COLUMNS = (
+    "recorded_lvef",
+    "recorded_lvef_upper",
+    "lvef",
+    "prediction",
+    "residual",
+    "stratum",
+)
 
 DROPDOWNS = {
     "reader_ef_band": EF_BANDS,
@@ -92,7 +102,7 @@ WIDTHS = {
     "error_type": 32,
 }
 LABELING_LOCKED = ("case_id", "study_ref", "recorded_lvef")
-ADJUDICATION_LOCKED = ADJUDICATION_COLUMNS[:8]
+ADJUDICATION_LOCKED = ADJUDICATION_COLUMNS[:9]
 
 LABELING_INSTRUCTIONS = (
     "1. One row per echo study. Open the study named in study_ref in your DICOM viewer.",
@@ -108,8 +118,10 @@ LABELING_INSTRUCTIONS = (
 )
 ADJUDICATION_INSTRUCTIONS = (
     "1. These are only the cases the reader's answer flagged. You must not be the reader.",
-    "2. Review the study yourself, then compare the recorded LVEF and the reader's answer.",
-    "3. adjudicator_decision: label_correct / label_wrong / indeterminate.",
+    "2. Review the study yourself. recorded_lvef is the label; if recorded_lvef_upper is "
+    "filled, the report gave a range and the label is its low end.",
+    "3. adjudicator_decision: label_wrong only if your own read is 10 or more points from "
+    "the recorded value or range, or clearly on the other side of 40.",
     "4. error_type: fill it in when the label is wrong.",
     "5. lvef_measurement is the structured field the recorded LVEF was taken from.",
     "6. flag_reason says why the case is here; it is not a verdict.",
