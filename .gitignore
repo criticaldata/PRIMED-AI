@@ -48,3 +48,6 @@ dist/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Label-audit sheets carry MIMIC study ids; only annotation/templates/ is versioned
+/annotation/output/
