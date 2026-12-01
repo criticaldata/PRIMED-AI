@@ -109,6 +109,50 @@ def check_manifest(
     return digest
 
 
+# The checkpoints the pipeline reads, as train_probes.py names them in run_metadata.json.
+CHECKPOINT_FILES = {
+    "ecg": "ecg_only.joblib",
+    "echo": "echo_only.pt",
+    "concat": "concat_mlp.pt",
+    "fused": "cross_attn_fused.pt",
+}
+
+
+def check_trained_on(probes: Path, manifest_sha256: str) -> None:
+    """For ``--skip-train``: refuse checkpoints not trained on this manifest.
+
+    train_probes.py writes ``run_metadata.json`` next to the checkpoints with the training
+    manifest's hash and each checkpoint's hash. The eval scripts stamp whatever manifest
+    they are given, so without this a checkpoint trained on the legacy manifest and scored
+    on the corrected one would pass the provenance check.
+    """
+    meta_path = probes / "run_metadata.json"
+    if not meta_path.is_file():
+        raise ManifestError(
+            f"--skip-train: {meta_path} not found, so there is no record of which manifest "
+            "these checkpoints were trained on. Retrain without --skip-train."
+        )
+    meta = json.loads(meta_path.read_text())
+    trained_on = meta.get("manifest_sha256")
+    if not isinstance(trained_on, str):
+        raise ManifestError(f"--skip-train: {meta_path} has no manifest_sha256")
+    if trained_on != manifest_sha256:
+        raise ManifestError(
+            f"--skip-train: the checkpoints in {probes} were trained on manifest "
+            f"{trained_on[:8]}…, not {manifest_sha256[:8]}…. Retrain without --skip-train."
+        )
+    recorded = meta.get("checkpoint_sha256") or {}
+    for probe, filename in CHECKPOINT_FILES.items():
+        path = probes / probe / filename
+        if probe not in recorded:
+            raise ManifestError(f"--skip-train: {meta_path} records no {probe} checkpoint")
+        if sha256_file(path) != recorded[probe]:
+            raise ManifestError(
+                f"--skip-train: {path} is not the checkpoint {meta_path} records "
+                "(missing, or replaced after training)"
+            )
+
+
 def build_commands(args: argparse.Namespace) -> list[list[str]]:
     py = sys.executable
     m, results, probes = args.manifest, Path(args.results), Path(args.probes)
@@ -238,7 +282,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--fusion-dim", type=int, default=256)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--n-bootstrap", type=int, default=1000)
-    ap.add_argument("--skip-train", action="store_true", help="reuse existing checkpoints")
+    ap.add_argument(
+        "--skip-train",
+        action="store_true",
+        help="reuse existing checkpoints; refused unless their run_metadata.json records "
+        "this manifest and the checkpoints match it",
+    )
     ap.add_argument("--dry-run", action="store_true", help="print the commands only")
     return ap.parse_args(argv)
 
@@ -253,6 +302,9 @@ def main(argv: list[str] | None = None) -> int:
 
     digest = check_manifest(Path(args.manifest), args.expected_rows, args.expected_sha256 or None)
     print(f"manifest ok: {args.manifest} ({args.expected_rows} rows, {digest[:8]}…)")
+    if args.skip_train:
+        check_trained_on(Path(args.probes), digest)
+        print(f"checkpoints ok: {args.probes} was trained on {digest[:8]}…")
     for cmd in cmds:
         print(f"\n$ {shlex.join(cmd)}", flush=True)
         subprocess.run(cmd, check=True)

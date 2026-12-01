@@ -166,3 +166,54 @@ def test_legacy_manifest_fails_regenerated_and_other_files(tmp_path):
         "missing_modality.metrics.json: still names the legacy manifest",
         "kfold_manifest.json: still names the legacy manifest",
     ]
+
+
+def _trained_probes(probes: Path, manifest_sha256: str = GOOD) -> Path:
+    """A probes dir laid out the way train_probes.py --probe all leaves it."""
+    checkpoints = {}
+    for probe, filename in rrb.CHECKPOINT_FILES.items():
+        path = probes / probe / filename
+        path.parent.mkdir(parents=True)
+        path.write_bytes(probe.encode())
+        checkpoints[probe] = sha256_file(path)
+    meta = {"manifest_sha256": manifest_sha256, "checkpoint_sha256": checkpoints}
+    (probes / "run_metadata.json").write_text(json.dumps(meta))
+    return probes
+
+
+def test_skip_train_accepts_checkpoints_trained_on_this_manifest(tmp_path):
+    rrb.check_trained_on(_trained_probes(tmp_path / "probes"), GOOD)
+
+
+def test_skip_train_refuses_another_manifest(tmp_path):
+    probes = _trained_probes(tmp_path / "probes", manifest_sha256=rrb.LEGACY_MANIFEST_SHA256)
+    with pytest.raises(SystemExit, match="trained on manifest 81694c9b…, not aaaaaaaa…"):
+        rrb.check_trained_on(probes, GOOD)
+
+
+def test_skip_train_refuses_missing_metadata_or_key(tmp_path):
+    probes = tmp_path / "probes"
+    probes.mkdir()
+    with pytest.raises(SystemExit, match="run_metadata.json not found"):
+        rrb.check_trained_on(probes, GOOD)
+    (probes / "run_metadata.json").write_text(json.dumps({"seed": 42}))
+    with pytest.raises(SystemExit, match="has no manifest_sha256"):
+        rrb.check_trained_on(probes, GOOD)
+
+
+def test_skip_train_refuses_a_checkpoint_replaced_after_training(tmp_path):
+    probes = _trained_probes(tmp_path / "probes")
+    (probes / "fused" / "cross_attn_fused.pt").write_bytes(b"retrained elsewhere")
+    with pytest.raises(SystemExit, match="is not the checkpoint"):
+        rrb.check_trained_on(probes, GOOD)
+
+
+def test_main_runs_the_skip_train_check_before_any_stage(tmp_path, monkeypatch):
+    m = _manifest(tmp_path / "m.parquet", 3)
+    probes = _trained_probes(tmp_path / "probes", manifest_sha256="b" * 64)
+    ran = []
+    monkeypatch.setattr(rrb.subprocess, "run", lambda cmd, check: ran.append(cmd))
+    args = ["--manifest", str(m), "--expected-rows", "3", "--expected-sha256", ""]
+    with pytest.raises(SystemExit, match="Retrain without --skip-train"):
+        rrb.main([*args, "--skip-train", "--probes", str(probes)])
+    assert ran == []
