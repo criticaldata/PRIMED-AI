@@ -19,6 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Only 3.11 is tested, although pyproject.toml allows >=3.10; 3.10 is not covered here.
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
