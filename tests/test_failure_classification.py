@@ -27,7 +27,7 @@ from primed_ai.failure.demo import stratified_train_mask
 def test_youden_picks_the_separating_threshold():
     y = np.array([0, 0, 0, 0, 1, 1])
     p = np.array([0.05, 0.08, 0.10, 0.12, 0.30, 0.40])
-    op = choose_operating_threshold(y, p, rule="youden")
+    op = choose_operating_threshold(y, p, rule="youden", min_val_positives=1)
     # any threshold in (0.12, 0.30] separates perfectly; ties go to the highest candidate
     assert op.threshold == pytest.approx(0.30)
     assert op.val_sensitivity == 1.0 and op.val_specificity == 1.0
@@ -48,11 +48,15 @@ def test_youden_at_low_prevalence_is_not_half():
 def test_sensitivity_rule_meets_target_with_highest_threshold():
     y = np.array([1, 1, 1, 1, 0, 0, 0, 0])
     p = np.array([0.9, 0.6, 0.4, 0.2, 0.5, 0.3, 0.1, 0.05])
-    op = choose_operating_threshold(y, p, rule="sensitivity", target_sensitivity=0.75)
+    op = choose_operating_threshold(
+        y, p, rule="sensitivity", target_sensitivity=0.75, min_val_positives=1
+    )
     assert op.threshold == pytest.approx(0.4)  # 3/4 positives at >= 0.4, none higher reaches it
     assert op.val_sensitivity == pytest.approx(0.75)
     assert op.target_sensitivity == 0.75
-    op_all = choose_operating_threshold(y, p, rule="sensitivity", target_sensitivity=1.0)
+    op_all = choose_operating_threshold(
+        y, p, rule="sensitivity", target_sensitivity=1.0, min_val_positives=1
+    )
     assert op_all.threshold == pytest.approx(0.2)
 
 
@@ -68,6 +72,56 @@ def test_sensitivity_rule_meets_target_with_highest_threshold():
 def test_threshold_rule_arguments_are_checked(kwargs):
     with pytest.raises(ValueError):
         choose_operating_threshold([0, 1, 0, 1], [0.1, 0.9, 0.2, 0.8], **kwargs)
+
+
+def _quarter_nan_case():
+    # duckyquang's example on #122: 200 rows, 21 true positives, a quarter of labels unknown
+    rng = np.random.default_rng(0)
+    y = np.zeros(200)
+    y[rng.choice(200, 21, replace=False)] = 1.0
+    p = np.clip(0.1 + 0.5 * y + rng.normal(0, 0.1, 200), 0.01, 0.99)
+    y_missing = y.copy()
+    y_missing[rng.choice(200, 50, replace=False)] = np.nan
+    return y, y_missing, p
+
+
+def test_missing_labels_are_refused_not_read_as_positive():
+    y, y_missing, p = _quarter_nan_case()
+    with pytest.raises(ValueError, match="missing or non-finite"):
+        choose_operating_threshold(y_missing, p)
+    with pytest.raises(ValueError, match="missing or non-finite"):
+        classify_gate_taxonomy(y_missing, p, threshold=0.3, precision_margin=1.0)
+    op = choose_operating_threshold(y, p)
+    assert op.val_positives == 21  # NaN read as True would have inflated this
+    with pytest.raises(ValueError, match="filter per target"):
+        analyze_classification_failure(
+            ["echo", "ecg"], y_missing, lambda present: p, operating_threshold=op
+        )
+    # filtering per target first is the supported path
+    known = np.isfinite(y_missing)
+    op_known = choose_operating_threshold(y_missing[known], p[known])
+    assert op_known.val_positives == int(np.nansum(y_missing))
+
+
+@pytest.mark.parametrize("labels", [[0, 2, 1, 0], ["yes", "no", "yes", "no"], [0, 1, None, 1]])
+def test_non_binary_labels_are_refused(labels):
+    with pytest.raises(ValueError):
+        choose_operating_threshold(labels, [0.1, 0.9, 0.2, 0.8], min_val_positives=1)
+
+
+def test_threshold_refuses_too_few_validation_positives():
+    y = np.array([1, 1, 1] + [0] * 30)
+    p = np.linspace(0.9, 0.0, len(y))
+    with pytest.raises(ValueError, match="only 3 validation positives"):
+        choose_operating_threshold(y, p)
+    with pytest.raises(ValueError, match="at least 1"):
+        choose_operating_threshold(y, p, min_val_positives=0)
+    with pytest.warns(UserWarning, match="only 3 validation positives"):
+        op = choose_operating_threshold(y, p, allow_low_val_positives=True)
+    assert op.low_val_positives is True and op.min_val_positives == 10
+    assert op.to_dict()["low_val_positives"] is True
+    ok = choose_operating_threshold(y, p, min_val_positives=3)
+    assert ok.low_val_positives is False
 
 
 def test_threshold_needs_both_classes_on_validation():
@@ -176,6 +230,36 @@ def test_planted_case_recovers_exact_loud_silent_split_per_direction():
     mv = d["complementarity"]["marginal_value"]
     assert mv["echo"] > 0 and mv["ecg"] == 0
     assert d["complementarity"]["per_example_winners"]["echo"] > 0
+
+
+def test_silent_rate_is_read_out_at_several_margins():
+    # planted silent cases sit 2.2 logits past the threshold, loud ones 0.6
+    y, f, op, expected = planted_dropout_case(threshold=0.2, margin=1.2)
+    d = analyze_classification_failure(
+        ["echo", "ecg"], y, f, operating_threshold=op, confidence_margin=1.2
+    ).to_dict()
+    de = d["dropout"]["drop_echo"]
+    by = de["silent_by_margin"]
+    assert list(by) == ["0.5", "1", "1.2", "2"]
+    assert by["0.5"]["silent"] == 19 and by["0.5"]["loud"] == 0
+    assert by["1"]["silent"] == 10 and by["1"]["loud"] == 9
+    assert by["2"]["silent"] == 10 and by["2"]["loud"] == 9
+    # the chosen margin's entry agrees with the headline counts, which are unchanged
+    assert by["1.2"]["silent"] == de["silent"] == 10 and by["1.2"]["loud"] == de["loud"] == 9
+    assert by["1.2"]["silent_rate"] == de["silent_rate"]
+    assert d["dropout"]["drop_ecg"]["silent_by_margin"]["1"]["silent_rate"] is None
+
+
+def test_report_flags_a_hand_built_threshold_rule():
+    y, f, op, _ = planted_dropout_case()
+    d = analyze_classification_failure(["echo", "ecg"], y, f, operating_threshold=op).to_dict()
+    assert op.rule == "planted" and d["threshold_rule_nonstandard"] is True
+    y2, _, p2 = _quarter_nan_case()
+    op2 = choose_operating_threshold(y2, p2)
+    d2 = analyze_classification_failure(
+        ["echo", "ecg"], y2, lambda present: p2, operating_threshold=op2
+    ).to_dict()
+    assert d2["threshold_rule_nonstandard"] is False
 
 
 def test_margin_moves_cases_from_silent_to_loud():

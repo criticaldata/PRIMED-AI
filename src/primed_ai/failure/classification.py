@@ -37,6 +37,7 @@ The regression mode in ``core.py`` is untouched; its outputs do not change.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import asdict, dataclass, field
 from itertools import combinations
 from typing import Callable
@@ -47,7 +48,34 @@ from .core import CATEGORIES
 
 PredictProbaFn = Callable[[frozenset], np.ndarray]
 THRESHOLD_RULES = ("youden", "sensitivity")
+# Silent rate is also read out at these margins (logits), next to the chosen one, the way the
+# regression mode states its delta and kappa.
+REPORTED_MARGINS = (0.5, 1.0, 2.0)
 _EPS = 1e-6
+
+
+def _binary_labels(labels, name: str) -> np.ndarray:
+    """Labels as a bool array, refusing missing or non-binary values.
+
+    ``np.asarray(labels).astype(bool)`` would read NaN as True, so a target with unlabelled
+    rows (an ungraded valve) would silently count them as positives. Unlabelled rows must be
+    dropped per target before scoring.
+    """
+    try:
+        y = np.asarray(labels, dtype=float)
+    except (TypeError, ValueError) as err:
+        raise ValueError(f"{name}: labels must be 0/1 or True/False ({err})") from None
+    missing = int((~np.isfinite(y)).sum())
+    if missing:
+        raise ValueError(
+            f"{name}: {missing} of {y.size} labels are missing or non-finite. Drop rows "
+            "with an unknown label for this target before scoring (filter per target, "
+            "e.g. with the known-label mask), rather than letting them count as a class."
+        )
+    bad = sorted(set(np.unique(y).tolist()) - {0.0, 1.0})
+    if bad:
+        raise ValueError(f"{name}: labels must be 0/1 or True/False, found {bad[:5]}")
+    return y.astype(bool)
 
 
 # --------------------------------------------------------------------------------------
@@ -66,6 +94,8 @@ class OperatingThreshold:
     val_specificity: float
     val_n: int
     val_positives: int
+    min_val_positives: int | None = None
+    low_val_positives: bool = False
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -80,6 +110,8 @@ def choose_operating_threshold(
     *,
     rule: str = "youden",
     target_sensitivity: float | None = None,
+    min_val_positives: int = 10,
+    allow_low_val_positives: bool = False,
 ) -> OperatingThreshold:
     """Pick the gate's operating threshold on validation predictions.
 
@@ -92,6 +124,10 @@ def choose_operating_threshold(
     ``rule="sensitivity"`` takes the highest threshold whose validation sensitivity is at
     least ``target_sensitivity`` -- the screening framing, where a miss costs more than an
     unnecessary echo.
+
+    With fewer than ``min_val_positives`` validation positives the threshold is close to
+    arbitrary, so this raises. ``allow_low_val_positives=True`` turns that into a warning and
+    the result carries ``low_val_positives=True``, so the report shows it.
     """
     if rule not in THRESHOLD_RULES:
         raise ValueError(f"rule must be one of {THRESHOLD_RULES}, got {rule!r}")
@@ -101,7 +137,9 @@ def choose_operating_threshold(
     elif target_sensitivity is not None:
         raise ValueError("target_sensitivity only applies to rule='sensitivity'")
 
-    y = np.asarray(y_val).astype(bool)
+    if min_val_positives < 1:
+        raise ValueError("min_val_positives must be at least 1")
+    y = _binary_labels(y_val, "y_val")
     p = np.asarray(p_val, dtype=float)
     if y.shape != p.shape:
         raise ValueError(f"y_val and p_val shapes differ: {y.shape} vs {p.shape}")
@@ -114,6 +152,15 @@ def choose_operating_threshold(
             f"validation needs both classes to choose a threshold (positives={n_pos}, "
             f"negatives={n_neg})"
         )
+    low = n_pos < min_val_positives
+    if low:
+        message = (
+            f"only {n_pos} validation positives (floor {min_val_positives}); a threshold "
+            "chosen on so few cases is close to arbitrary"
+        )
+        if not allow_low_val_positives:
+            raise ValueError(message + ". Pass allow_low_val_positives=True to proceed anyway.")
+        warnings.warn(message, stacklevel=2)
 
     cands = np.unique(p)  # ascending
     pred = p[None, :] >= cands[:, None]  # C x N
@@ -137,6 +184,8 @@ def choose_operating_threshold(
         val_specificity=float(spec[idx]),
         val_n=int(len(y)),
         val_positives=n_pos,
+        min_val_positives=min_val_positives,
+        low_val_positives=low,
     )
 
 
@@ -181,7 +230,7 @@ def classify_gate_taxonomy(y, proba, *, threshold: float, precision_margin: floa
     The same distance is used for both classes, so positives and negatives are judged
     symmetrically around the operating threshold.
     """
-    y = np.asarray(y).astype(bool)
+    y = _binary_labels(y, "y")
     proba = np.asarray(proba, dtype=float)
     wrong = (proba >= threshold) != y
     distance = np.abs(_logit(proba) - float(_logit(threshold)))
@@ -218,6 +267,7 @@ class ClassificationFailureReport:
     complementarity: dict
     dropout: dict
     predictions: dict = field(default_factory=dict, repr=False)
+    threshold_rule_nonstandard: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -228,6 +278,7 @@ class ClassificationFailureReport:
             "n_positive": self.n_positive,
             "prevalence": round(self.n_positive / self.n, 4) if self.n else None,
             "operating_threshold": self.operating_threshold,
+            "threshold_rule_nonstandard": self.threshold_rule_nonstandard,
             "decision_rule": "positive if probability >= operating_threshold.threshold",
             "precision_margin": self.precision_margin,
             "precision_margin_scale": "logit",
@@ -267,7 +318,9 @@ def analyze_classification_failure(
         one logit" and "wrong by less than one logit" (loud) mirror each other.
     confidence_margin : loud-vs-silent cut, in logit units from the threshold. A newly-wrong
         decision whose degraded probability sits at least this far on the wrong side is
-        *silent*; closer is *loud*. 1.0 = odds a factor of e from the threshold odds.
+        *silent*; closer is *loud*. 1.0 = odds a factor of e from the threshold odds. Each
+        dropout entry also carries ``silent_by_margin``: the same split at 0.5, 1.0 and 2.0
+        logits and at this margin.
     calibration : how the probabilities were calibrated (e.g. ``"platt_on_validation"``),
         or ``None`` if they were not. Recorded, not applied.
     groups : optional ``{attribute: array}`` for per-stratum win attribution.
@@ -285,7 +338,7 @@ def analyze_classification_failure(
     if len(modalities) < 2:
         raise ValueError("Need >= 2 modalities for failure attribution / dropout analysis.")
 
-    y = np.asarray(labels).astype(bool)
+    y = _binary_labels(labels, "labels")
     yf = y.astype(float)
     n = int(len(y))
     t = float(operating_threshold.threshold)
@@ -393,6 +446,16 @@ def analyze_classification_failure(
                 "silent_rate": _rate(int(sil.sum()), int(ind.sum())),
             }
 
+        margins = sorted(set(REPORTED_MARGINS) | {float(confidence_margin)})
+        by_margin = {}
+        for margin in margins:
+            sil = induced & (distance >= margin)
+            by_margin[f"{margin:g}"] = {
+                "silent": int(sil.sum()),
+                "loud": int((induced & ~sil).sum()),
+                "silent_rate": _rate(int(sil.sum()), int(induced.sum())),
+            }
+
         dropout[f"drop_{m}"] = {
             "induced_critical": int(induced.sum()),
             "silent": int(silent.sum()),
@@ -402,6 +465,9 @@ def analyze_classification_failure(
             "false_alarm": _direction(~y),
             "mean_probability_shift": round(float(np.abs(p_drop - full).mean()), 4),
             "brier_increase": round(float(drop_brier[m].mean() - brier_full.mean()), 4),
+            # The same induced failures split at other margins (logits), so the silent rate
+            # can be read off at more than one cut. Keys are the margin as written by ``:g``.
+            "silent_by_margin": by_margin,
         }
 
     return ClassificationFailureReport(
@@ -415,6 +481,7 @@ def analyze_classification_failure(
         conditions=conditions,
         complementarity=complementarity,
         dropout=dropout,
+        threshold_rule_nonstandard=operating_threshold.rule not in THRESHOLD_RULES,
         predictions={
             "__labels__": y,
             **{",".join(sorted(s)): p for s, p in preds.items()},
