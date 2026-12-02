@@ -29,7 +29,7 @@ from sklearn.metrics import mean_absolute_error, roc_auc_score
 from sklearn.preprocessing import StandardScaler
 
 from primed_ai.probes import manifest
-from primed_ai.probes.common import drop_non_finite
+from primed_ai.probes.common import drop_non_finite, resample_indices
 
 DEFAULT_ALPHAS = np.logspace(-1, 5, 25)
 DEFAULT_CS = np.logspace(-3, 2, 12)
@@ -130,6 +130,10 @@ def run(
     Xtr, ytr, eftr = xy("train")
     Xva, yva, efva = xy("val")
     Xte, yte, efte = xy("test")
+    # test-set intervals resample patients, as in the E07 / E10 Task A intervals
+    if "subject_id" not in df.columns:
+        raise ValueError("cohort has no subject_id; patient-level intervals need it")
+    groups_te = df.loc[df["split"] == "test", "subject_id"].to_numpy()
     if min(len(ytr), len(yva), len(yte)) == 0:
         raise ValueError("each of train/val/test must be non-empty (check the `split` column)")
 
@@ -156,9 +160,9 @@ def run(
         # seeded bootstrap CI on test
         lp_te, pr_te = ridge.predict(zte), clf.predict_proba(zte)[:, 1]
         mae_b, areg_b, aclf_b = [], [], []
-        idx = np.arange(len(yte))
+        draw = resample_indices(len(yte), groups_te)
         for _ in range(n_bootstrap):
-            b = rng.choice(idx, len(idx), replace=True)
+            b = draw(rng)
             mae_b.append(mean_absolute_error(yte[b], lp_te[b]))
             if efte[b].any() and (~efte[b]).any():
                 areg_b.append(roc_auc_score(efte[b], -lp_te[b]))
@@ -169,6 +173,8 @@ def run(
             "ridge_mae_ci95": _ci(mae_b),
             "ef40_auroc_from_regression_ci95": _ci(areg_b),
             "ef40_auroc_logreg_ci95": _ci(aclf_b),
+            "resampling_unit": "patient",
+            "n_test_patients": int(pd.unique(groups_te).size),
         }
     )
 

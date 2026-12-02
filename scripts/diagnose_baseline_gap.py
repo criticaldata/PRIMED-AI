@@ -20,10 +20,18 @@ from pathlib import Path
 
 import joblib
 import numpy as np
+import pandas as pd
 import torch
 
 from primed_ai.probes import manifest as manifest_io
-from primed_ai.probes.common import auroc, git_sha, regression_metrics, save_results, sha256_file
+from primed_ai.probes.common import (
+    auroc,
+    git_sha,
+    regression_metrics,
+    resample_indices,
+    save_results,
+    sha256_file,
+)
 from primed_ai.probes.concat_mlp import ConcatMLPProbe
 from primed_ai.probes.concat_mlp import _predict as predict_concat
 from primed_ai.probes.cross_attn import (
@@ -55,46 +63,52 @@ def _metrics(arrays: dict) -> dict:
     return m
 
 
-def _bootstrap(arrays: dict, *, n_bootstrap: int, seed: int) -> dict:
+def _bootstrap(arrays: dict, *, n_bootstrap: int, seed: int, groups=None) -> dict:
+    """Bootstrap MAE and EF<=40 AUROC intervals; ``groups`` (subject_id) resamples patients."""
     y = np.asarray(arrays["lvef"], dtype=np.float64)
     p = np.asarray(arrays["prediction"], dtype=np.float64)
     ef = np.asarray(arrays["ef_le_40"], dtype=bool)
     rng = np.random.default_rng(seed)
+    draw = resample_indices(len(y), groups)
     maes, aucs = [], []
     for _ in range(n_bootstrap):
-        i = rng.integers(0, len(y), size=len(y))
+        i = draw(rng)
         maes.append(np.abs(y[i] - p[i]).mean())
         a = auroc(ef[i], -p[i])
         if np.isfinite(a):
             aucs.append(a)
     return {
         "n_bootstrap": n_bootstrap,
+        "resampling_unit": "row" if groups is None else "patient",
         "mae_ci95": _ci95(maes),
         "ef40_auroc_ci95": _ci95(aucs),
         **_auroc_replicate_counts(len(aucs), n_bootstrap),
     }
 
 
-def _paired_delta(fused: dict, other: dict, *, n_bootstrap: int, seed: int) -> dict:
+def _paired_delta(fused: dict, other: dict, *, n_bootstrap: int, seed: int, groups=None) -> dict:
     """Paired bootstrap of (fused - other) on the shared rows; negative MAE delta = fusion wins.
 
     A replicate counts toward the AUROC delta only when *both* models have a defined AUROC
     on it, so the delta interval can rest on fewer replicates than the per-model ones.
+    With ``groups`` (subject_id) both models are scored on the same drawn patients.
     """
     y = np.asarray(fused["lvef"], dtype=np.float64)
     pf = np.asarray(fused["prediction"], dtype=np.float64)
     po = np.asarray(other["prediction"], dtype=np.float64)
     ef = np.asarray(fused["ef_le_40"], dtype=bool)
     rng = np.random.default_rng(seed)
+    draw = resample_indices(len(y), groups)
     d_mae, d_auc = [], []
     for _ in range(n_bootstrap):
-        i = rng.integers(0, len(y), size=len(y))
+        i = draw(rng)
         d_mae.append(np.abs(y[i] - pf[i]).mean() - np.abs(y[i] - po[i]).mean())
         af, ao = auroc(ef[i], -pf[i]), auroc(ef[i], -po[i])
         if np.isfinite(af) and np.isfinite(ao):
             d_auc.append(af - ao)
     return {
         "n_bootstrap": n_bootstrap,
+        "resampling_unit": "row" if groups is None else "patient",
         "delta_mae": round(float(np.abs(y - pf).mean() - np.abs(y - po).mean()), 4),
         "delta_mae_ci95": _ci95(d_mae),
         "delta_ef40_auroc": round(auroc(ef, -pf) - auroc(ef, -po), 4),
@@ -143,6 +157,9 @@ def main() -> None:
     ecg_pred = ecg_bundle["ridge"].predict(ecg_bundle["scaler"].transform(X))
 
     test = parts["test"]
+    if "subject_id" not in test.columns:
+        raise ValueError("test split has no subject_id; patient-level intervals need it")
+    groups = test["subject_id"].to_numpy()
     arrays = {
         "fused": _condition_arrays(fused, loaders["test"], device, "full"),
         "concat": predict_concat(concat, loaders["test"], device),
@@ -158,12 +175,16 @@ def main() -> None:
     for i, (name, arr) in enumerate(arrays.items()):
         models[name] = {
             **_metrics(arr),
-            **_bootstrap(arr, n_bootstrap=args.n_bootstrap, seed=args.seed + i),
+            **_bootstrap(arr, n_bootstrap=args.n_bootstrap, seed=args.seed + i, groups=groups),
         }
 
     deltas = {
         f"fused_vs_{name}": _paired_delta(
-            arrays["fused"], arrays[name], n_bootstrap=args.n_bootstrap, seed=args.seed + 10 + i
+            arrays["fused"],
+            arrays[name],
+            n_bootstrap=args.n_bootstrap,
+            seed=args.seed + 10 + i,
+            groups=groups,
         )
         for i, name in enumerate(("echo_only", "ecg_only", "concat"))
     }
@@ -200,6 +221,7 @@ def main() -> None:
         "probes_dir": str(probes),
         "device": device,
         "n_test": len(test),
+        "n_test_patients": int(pd.unique(groups).size),
         "n_dropped_nonfinite": n_dropped,
         "n_bootstrap": args.n_bootstrap,
         "test_metrics": models,

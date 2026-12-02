@@ -288,6 +288,15 @@ naming its producer, and the exported bundle names the file after it
 | Missing-modality degradation | Δ MAE / Δ AUROC across conditions | No external baseline — this is the novel result |
 | Fairness gap | Δ MAE / Δ AUROC across demographic strata | No external baseline |
 
+**Confidence intervals resample patients, not studies.** The split is patient-level, but a
+patient can still have more than one test study (31 of 198 test patients in a ±24 h rebuild,
+80 of 247 rows), and those studies' errors are correlated. E07 (`missing_modality.py`), E10
+(`diagnose_baseline_gap.py`, per-model and paired-delta intervals) and the ECG-only probe
+therefore draw whole patients with `probes.common.resample_indices(n, groups=subject_id)`,
+refuse a test split without `subject_id`, and record `resampling_unit` and `n_test_patients`
+in their output. The intervals quoted below predate this change (#118) and are row-level
+until the bundle is regenerated.
+
 The published solo numbers are **not** like-for-like with this cohort. On identical splits
 (seed 42, 245-row test frame, `scripts/diagnose_baseline_gap.py`): fused 10.41 MAE / 0.771
 AUROC vs echo-only 11.09 / 0.771, ECG-only 11.60 / 0.671, concat 10.93 / 0.716. Paired

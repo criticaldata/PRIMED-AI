@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import torch
 
 from primed_ai.probes.common import (
@@ -22,6 +23,13 @@ from primed_ai.probes.cross_attn import (
     predict_missing_modality,
     prepare_fused_probe_data,
 )
+
+
+def _require_test_groups(parts: dict) -> np.ndarray:
+    """Return the test split's subject_id; raise if missing (no silent row-level fall back)."""
+    if "subject_id" not in parts["test"].columns:
+        raise ValueError("test split has no subject_id; patient-level intervals need it")
+    return parts["test"]["subject_id"].to_numpy()
 
 
 def _bootstrap_ci(
@@ -126,6 +134,10 @@ def run(
     parts, n_dropped = prepare_fused_probe_data(
         cohort_path, echo_embedding_path, ecg_embedding_path
     )
+    # Task A intervals are always patient-level, so a manifest without subject_id is an
+    # error rather than a quiet fall back to row-level resampling. Predictions come back
+    # in the test frame's row order (the loader does not shuffle), so the ids line up.
+    test_groups = _require_test_groups(parts)
     val_loader = fused_probe_loader(parts["val"], embed_dim=echo_dim, batch_size=batch_size)
     test_loader = fused_probe_loader(parts["test"], embed_dim=echo_dim, batch_size=batch_size)
 
@@ -145,10 +157,6 @@ def run(
         condition: _metrics_from_predictions(arrays)
         for condition, arrays in test_predictions.items()
     }
-    # predictions come back in the test frame's row order (the loader does not shuffle)
-    test_groups = (
-        parts["test"]["subject_id"].to_numpy() if "subject_id" in parts["test"].columns else None
-    )
     bootstrap = {
         condition: _bootstrap_ci(
             arrays,
@@ -180,7 +188,7 @@ def run(
             "device": device,
         },
         "n": {"val": len(parts["val"]), "test": len(parts["test"])},
-        "n_test_patients": None if test_groups is None else int(np.unique(test_groups).size),
+        "n_test_patients": int(pd.unique(test_groups).size),
         "test": test_metrics,
         "bootstrap": bootstrap,
         "predictions": {

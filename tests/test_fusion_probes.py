@@ -132,6 +132,19 @@ def test_e01_missing_modality_eval_loads_checkpoint(tmp_path):
     )
 
 
+def test_missing_modality_eval_refuses_a_test_split_without_subject_id(tmp_path, monkeypatch):
+    import primed_ai.evaluation.missing_modality as mm
+
+    test = pd.DataFrame({"lvef": [30.0, 60.0], "ef_le_40": [True, False]})
+    monkeypatch.setattr(mm, "prepare_fused_probe_data", lambda *a, **k: ({"test": test}, 0))
+    checkpoint = tmp_path / "fused.pt"
+    checkpoint.write_bytes(b"")
+    with pytest.raises(ValueError, match="subject_id"):
+        mm.run(
+            tmp_path / "cohort.parquet", checkpoint_path=checkpoint, output_path=tmp_path / "o.json"
+        )
+
+
 def test_bootstrap_ci_counts_discarded_auroc_replicates():
     # Every replicate of a single-class EF vector has an undefined AUROC, so the interval
     # has nothing to stand on -- it must be absent and the discards counted, not silently

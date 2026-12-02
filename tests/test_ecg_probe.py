@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from primed_ai.probes.ecg_only import _canon, load_dataset, run
 
@@ -75,3 +76,19 @@ def test_run_beats_baseline_and_saves(tmp_path):
     t = res["splits"]["test"]
     assert t["ridge_mae"] < t["baseline_mae"]  # planted signal -> beats mean baseline
     assert t["ef40_auroc_from_regression"] > 0.6  # and discriminates EF<=40
+
+
+def test_run_resamples_patients_for_test_intervals(tmp_path):
+    cpath, epath = _make_data(tmp_path)
+    res = run(cpath, epath, out_dir=tmp_path / "o", n_bootstrap=50)
+    t = res["splits"]["test"]
+    coh = pd.read_parquet(cpath)
+    assert t["resampling_unit"] == "patient"
+    assert t["n_test_patients"] == coh.loc[coh["split"] == "test", "subject_id"].nunique()
+
+
+def test_run_refuses_a_cohort_without_subject_id(tmp_path):
+    cpath, epath = _make_data(tmp_path)
+    pd.read_parquet(cpath).drop(columns="subject_id").to_parquet(cpath)
+    with pytest.raises(ValueError, match="subject_id"):
+        run(cpath, epath, out_dir=tmp_path / "o", n_bootstrap=10)
