@@ -2,8 +2,9 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
-from primed_ai.probes.ecg_only import _canon, load_dataset, run
+from primed_ai.probes.ecg_only import _canon, inner_cv_splits, load_dataset, run
 
 
 def _make_data(tmp_path, n=300, dim=16, seed=0):
@@ -75,3 +76,51 @@ def test_run_beats_baseline_and_saves(tmp_path):
     t = res["splits"]["test"]
     assert t["ridge_mae"] < t["baseline_mae"]  # planted signal -> beats mean baseline
     assert t["ef40_auroc_from_regression"] > 0.6  # and discriminates EF<=40
+
+
+def test_inner_cv_never_splits_a_patient():
+    rng = np.random.default_rng(1)
+    groups = rng.integers(0, 60, size=240)  # repeat studies per patient
+    gate = rng.random(240) < 0.25
+    ridge_cv, gate_cv = inner_cv_splits(gate, groups, seed=42)
+    for splits in (ridge_cv, gate_cv):
+        assert len(splits) == 5
+        covered = np.zeros(len(groups), dtype=int)
+        for tr, va in splits:
+            assert not set(groups[tr]) & set(groups[va])
+            covered[va] += 1
+        assert (covered == 1).all()  # every row validated exactly once
+
+
+def test_inner_cv_needs_enough_patients():
+    with pytest.raises(ValueError, match="at least 5 training patients"):
+        inner_cv_splits(np.array([0, 1, 0, 1]), np.array([1, 1, 2, 2]), seed=0)
+
+
+def test_selection_does_not_depend_on_row_order(tmp_path):
+    cpath, epath = _make_data(tmp_path)
+    shuffled = pd.read_parquet(cpath).sample(frac=1.0, random_state=7).reset_index(drop=True)
+    spath = tmp_path / "cohort_shuffled.parquet"
+    shuffled.to_parquet(spath)
+    a = run(cpath, epath, out_dir=tmp_path / "a", n_bootstrap=50)
+    b = run(spath, epath, out_dir=tmp_path / "b", n_bootstrap=50)
+    assert a["ridge_alpha"] == b["ridge_alpha"]
+    assert a["logreg_C"] == b["logreg_C"]
+
+
+def test_results_record_grouped_inner_cv(tmp_path):
+    cpath, epath = _make_data(tmp_path)
+    res = run(cpath, epath, out_dir=tmp_path / "out", n_bootstrap=50)
+    cv = res["inner_cv"]
+    assert cv["unit"] == "subject_id"
+    assert cv["ridge"].startswith("GroupKFold") and cv["logreg"].startswith("StratifiedGroupKFold")
+    coh = pd.read_parquet(cpath)
+    assert cv["n_train_patients"] == coh.loc[coh["split"] == "train", "subject_id"].nunique()
+
+
+def test_missing_subject_id_is_refused(tmp_path):
+    cpath, epath = _make_data(tmp_path)
+    coh = pd.read_parquet(cpath).drop(columns=["subject_id"])
+    coh.to_parquet(cpath)
+    with pytest.raises(ValueError, match="subject_id"):
+        run(cpath, epath, out_dir=tmp_path / "out", n_bootstrap=10)

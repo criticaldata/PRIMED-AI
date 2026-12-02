@@ -4,6 +4,12 @@ Pooled ECG embedding (one vector per record) -> LVEF, two heads:
   * RidgeCV regression  -> continuous LVEF (MAE); EF<=40 AUROC derived from it.
   * LogisticRegressionCV -> EF<=40 gate (AUROC).
 
+Both heads pick their regularisation on patient-grouped inner CV (M15, #127): the inner
+folds are built on ``subject_id``, so no patient's studies sit on both sides of an inner
+split. Row-level inner CV (RidgeCV's leave-one-row-out default, an unshuffled 5-fold on
+rows) let a patient's other studies into the fitting set and made the choice depend on
+row order.
+
 The cohort table must already carry a subject-level ``split`` column (D04) plus
 ``lvef`` and ``ef_le_40``. Metrics are reported on val and test against a
 mean-LVEF baseline, with a seeded bootstrap CI on the test split. A checkpoint
@@ -26,6 +32,7 @@ from joblib import dump
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegressionCV, RidgeCV
 from sklearn.metrics import mean_absolute_error, roc_auc_score
+from sklearn.model_selection import GroupKFold, StratifiedGroupKFold
 from sklearn.preprocessing import StandardScaler
 
 from primed_ai.probes import manifest
@@ -33,6 +40,32 @@ from primed_ai.probes.common import drop_non_finite
 
 DEFAULT_ALPHAS = np.logspace(-1, 5, 25)
 DEFAULT_CS = np.logspace(-3, 2, 12)
+INNER_FOLDS = 5
+
+
+def inner_cv_splits(
+    y_gate: np.ndarray, groups: np.ndarray, *, seed: int, n_splits: int = INNER_FOLDS
+) -> tuple[list, list]:
+    """Patient-grouped inner folds for the two heads, as explicit (train, val) index pairs.
+
+    Ridge uses ``GroupKFold``; the EF<=40 head uses ``StratifiedGroupKFold`` so each inner
+    fold keeps both classes where it can. Both are built from ``groups`` (``subject_id``),
+    so a patient never appears on both sides of an inner split, and fold membership does
+    not depend on row order. Passing the pairs explicitly avoids relying on how a given
+    scikit-learn version routes ``groups`` through ``RidgeCV`` / ``LogisticRegressionCV``.
+    """
+    groups = np.asarray(groups)
+    n_groups = len(pd.unique(groups))
+    if n_groups < n_splits:
+        raise ValueError(f"need at least {n_splits} training patients, got {n_groups}")
+    dummy = np.zeros(len(groups))
+    ridge = list(GroupKFold(n_splits=n_splits).split(dummy, groups=groups))
+    gate = list(
+        StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed).split(
+            dummy, np.asarray(y_gate, dtype=int), groups=groups
+        )
+    )
+    return ridge, gate
 
 
 def _read(path: str | Path) -> pd.DataFrame:
@@ -119,6 +152,11 @@ def run(
 
     df, ve, n_dropped = load_dataset(cohort_path, embedding_path)
 
+    if "subject_id" not in df.columns:
+        raise ValueError(
+            "the cohort needs a subject_id column: the probe tunes on patient-grouped inner CV"
+        )
+
     def xy(name):
         s = df[df["split"] == name]
         return (
@@ -130,6 +168,7 @@ def run(
     Xtr, ytr, eftr = xy("train")
     Xva, yva, efva = xy("val")
     Xte, yte, efte = xy("test")
+    groups_tr = df.loc[df["split"] == "train", "subject_id"].to_numpy()
     if min(len(ytr), len(yva), len(yte)) == 0:
         raise ValueError("each of train/val/test must be non-empty (check the `split` column)")
 
@@ -137,9 +176,10 @@ def run(
         warnings.simplefilter("ignore", ConvergenceWarning)
         sc = StandardScaler().fit(Xtr)
         ztr, zva, zte = sc.transform(Xtr), sc.transform(Xva), sc.transform(Xte)
-        ridge = RidgeCV(alphas=alphas).fit(ztr, ytr)
+        ridge_cv, gate_cv = inner_cv_splits(eftr, groups_tr, seed=seed)
+        ridge = RidgeCV(alphas=alphas, cv=ridge_cv).fit(ztr, ytr)
         clf = LogisticRegressionCV(
-            Cs=cs, cv=5, max_iter=2000, scoring="roc_auc", random_state=seed
+            Cs=cs, cv=gate_cv, max_iter=2000, scoring="roc_auc", random_state=seed
         ).fit(ztr, eftr)
 
         def metrics(z, y, ef):
@@ -182,6 +222,12 @@ def run(
         "git_sha": _git_sha(),
         "ridge_alpha": float(ridge.alpha_),
         "logreg_C": float(clf.C_[0]),
+        "inner_cv": {
+            "unit": "subject_id",
+            "ridge": f"GroupKFold(n_splits={INNER_FOLDS})",
+            "logreg": f"StratifiedGroupKFold(n_splits={INNER_FOLDS}, shuffle=True, random_state={seed})",
+            "n_train_patients": int(len(pd.unique(groups_tr))),
+        },
         "lvef_train_mean": round(float(ytr.mean()), 3),
         "n": {"train": len(ytr), "val": len(yva), "test": len(yte)},
         "ef40_test_positives": int(efte.sum()),
