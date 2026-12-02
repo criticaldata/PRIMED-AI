@@ -287,14 +287,21 @@ echo_with_lvef_any AS (
 lvef_bounds AS (
   -- High end of a reported range, one per measurement and bound field. Carried beside
   -- the label as `lvef_upper_recorded`; it never enters the label chain (#75).
-  SELECT measurement_id,
-         measurement AS bound_measurement,
-         SAFE_CAST(TRIM(REPLACE(result, '%', '')) AS FLOAT64) AS bound_value
-  FROM `{ECHO_STRUCTURED}`
-  WHERE measurement IN ({LVEF_BOUND_IN_LIST})
+  -- Missing and non-numeric bounds are dropped before the one-per-field pick, so an
+  -- empty row can never hide a real bound recorded for the same measurement.
+  SELECT measurement_id, bound_measurement, bound_value
+  FROM (
+    SELECT measurement_id,
+           measurement AS bound_measurement,
+           measurement_datetime,
+           SAFE_CAST(TRIM(REPLACE(result, '%', '')) AS FLOAT64) AS bound_value
+    FROM `{ECHO_STRUCTURED}`
+    WHERE measurement IN ({LVEF_BOUND_IN_LIST})
+  )
+  WHERE bound_value IS NOT NULL
   QUALIFY ROW_NUMBER() OVER (
-            PARTITION BY measurement_id, measurement
-            ORDER BY measurement_datetime, result
+            PARTITION BY measurement_id, bound_measurement
+            ORDER BY measurement_datetime, bound_value
           ) = 1
 ),
 

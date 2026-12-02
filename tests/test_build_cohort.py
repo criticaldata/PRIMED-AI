@@ -68,6 +68,9 @@ def test_cte_sql_carries_the_range_bound_beside_the_label():
         for label, bound in LVEF_RANGE_BOUND.items():
             assert f"WHEN '{label}' THEN '{bound}'" in sql
         assert "b.bound_value AS lvef_upper_recorded" in sql
+        # missing / non-numeric bounds are filtered before the one-per-field pick
+        bounds = sql.split("lvef_bounds AS (")[1].split("\n),")[0]
+        assert bounds.index("WHERE bound_value IS NOT NULL") < bounds.index("QUALIFY")
         final = sql.split("final AS (")[1]
         assert "p.lvef_upper_recorded" in final
         assert "p.lvef_value AS lvef," in final  # the label is still the low end
