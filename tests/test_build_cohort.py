@@ -2,12 +2,16 @@
 
 import json
 
+import numpy as np
 import pandas as pd
 from build_cohort import (
     AGE_BAND_LABELS,
     LVEF_EXCLUDED_BOUNDS,
+    LVEF_LABEL_FORMS,
     LVEF_PRIORITY,
+    LVEF_RANGE_BOUND,
     add_age_bands,
+    add_lvef_range_columns,
     build_cte_sql,
     build_funnel_sql,
     estimate_query_bytes,
@@ -52,6 +56,107 @@ def test_cte_sql_keeps_upper_bounds_out_of_the_label_chain():
         assert "WHERE accepted" in sql
         for m in LVEF_EXCLUDED_BOUNDS:
             assert f"'{m}'" in sql
+
+
+def test_cte_sql_carries_the_range_bound_beside_the_label():
+    for pair_by in ("window", "admission"):
+        sql = build_cte_sql(24, 24, 0, 100, require_admission=True, pair_by=pair_by)
+        # read from the same measurement, only for the field it bounds, after the
+        # label chain has already been decided
+        assert "lvef_bounds AS" in sql
+        assert "ON b.measurement_id = a.measurement_id" in sql
+        for label, bound in LVEF_RANGE_BOUND.items():
+            assert f"WHEN '{label}' THEN '{bound}'" in sql
+        assert "b.bound_value AS lvef_upper_recorded" in sql
+        # missing / non-numeric bounds are filtered before the one-per-field pick
+        bounds = sql.split("lvef_bounds AS (")[1].split("\n),")[0]
+        assert bounds.index("WHERE bound_value IS NOT NULL") < bounds.index("QUALIFY")
+        final = sql.split("final AS (")[1]
+        assert "p.lvef_upper_recorded" in final
+        assert "p.lvef_value AS lvef," in final  # the label is still the low end
+
+
+def test_range_bound_never_feeds_the_label_chain():
+    assert set(LVEF_RANGE_BOUND.values()) == set(LVEF_EXCLUDED_BOUNDS)
+    assert set(LVEF_RANGE_BOUND) <= set(LVEF_PRIORITY)
+
+
+def _range_frame():
+    rows = [
+        # (lvef, source, recorded bound) -> (lvef_upper, form)
+        (40.0, "lvef", 45.0),  # "40-45%"
+        (55.0, "lvef", 100.0),  # ">55%"
+        (50.0, "lvef", 50.0),  # single value written in both fields
+        (60.0, "lvef", np.nan),  # single value, no bound
+        (38.0, "biplane_lvef", np.nan),  # measured
+        (31.0, "lvef_3d", np.nan),  # measured
+        (45.0, "lvef", 40.0),  # bound below the label
+        (30.0, "lvef", 456.0),  # bound above 100
+        (40.0, "rest_lvef", 50.0),  # stress protocol rest phase, "40-50%"
+    ]
+    lvef, source, bound = zip(*rows)
+    return pd.DataFrame(
+        {
+            "subject_id": range(len(rows)),
+            "lvef": lvef,
+            "lvef_measurement": source,
+            "ef_le_40": [v <= 40 for v in lvef],
+            "lvef_upper_recorded": bound,
+        }
+    )
+
+
+def test_add_lvef_range_columns_reads_each_label_form():
+    df = _range_frame()
+    before = df[["lvef", "ef_le_40"]].copy()
+    add_lvef_range_columns(df)
+
+    assert df["lvef_label_form"].tolist() == [
+        "closed_range",
+        "open_range",
+        "single_value",
+        "single_value",
+        "measured",
+        "measured",
+        "invalid_bound",
+        "invalid_bound",
+        "closed_range",
+    ]
+    upper = df["lvef_upper"].tolist()
+    assert upper[0] == 45.0 and upper[1] == 100.0 and upper[8] == 50.0
+    assert all(np.isnan(upper[i]) for i in (2, 3, 4, 5, 6, 7))
+    # the raw SQL column is consumed and the label is untouched
+    assert "lvef_upper_recorded" not in df
+    pd.testing.assert_frame_equal(df[["lvef", "ef_le_40"]], before)
+    assert set(df["lvef_label_form"]) <= set(LVEF_LABEL_FORMS)
+
+
+def test_lvef_upper_is_missing_exactly_when_the_label_is_not_a_range():
+    # the #117 annotation package reads any non-missing lvef_upper as "low end of a range"
+    df = add_lvef_range_columns(_range_frame())
+    is_range = df["lvef_label_form"].isin(["closed_range", "open_range"])
+    assert (df["lvef_upper"].notna() == is_range).all()
+    assert (df.loc[is_range, "lvef_upper"] > df.loc[is_range, "lvef"]).all()
+
+
+def test_add_lvef_range_columns_without_a_bound_column():
+    df = pd.DataFrame({"lvef": [35.0, 60.0], "lvef_measurement": ["lvef", "biplane_lvef"]})
+    add_lvef_range_columns(df)
+    assert df["lvef_label_form"].tolist() == ["single_value", "measured"]
+    assert df["lvef_upper"].isna().all()
+
+
+def test_write_cohort_summary_counts_label_forms(tmp_path):
+    df = add_lvef_range_columns(_range_frame())
+    summary = write_cohort_summary(df, tmp_path / "s.json", lvef_min=0, lvef_max=100)
+    assert summary["lvef_label_form"] == {
+        "single_value": 2,
+        "closed_range": 2,
+        "open_range": 1,
+        "measured": 2,
+        "invalid_bound": 2,
+    }
+    assert summary["drop_rules"]["range_upper_bounds_carried_as"].startswith("lvef_upper")
 
 
 def test_add_age_bands():

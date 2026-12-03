@@ -36,7 +36,9 @@ PhysioNet project pages.
 
 Outputs (written to cohort/):
 - paired.parquet (or paired.csv)  - one row per paired echo study, including the
-                                    continuous `lvef` label and the `ef_le_40` gate
+                                    continuous `lvef` label and the `ef_le_40` gate,
+                                    plus `lvef_upper` / `lvef_label_form` (the high
+                                    end of a reported range; never the label)
 - cohort_funnel.json / .csv       - inclusion/exclusion counts per step
 - cohort_flowchart.md             - Mermaid CONSORT-style flow diagram
 - demographics_coverage.json      - % non-missing per demographic field (sex, age,
@@ -55,6 +57,7 @@ import os
 from pathlib import Path
 
 import google.auth
+import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
 from google.cloud import bigquery
@@ -112,6 +115,23 @@ LVEF_PRIORITY = [
 LVEF_EXCLUDED_BOUNDS = ("lvef_upper", "rest_lvef_upper")
 LVEF_IN_LIST = ", ".join(f"'{m}'" for m in LVEF_PRIORITY)
 LVEF_ALL_IN_LIST = ", ".join(f"'{m}'" for m in (*LVEF_PRIORITY, *LVEF_EXCLUDED_BOUNDS))
+
+# A range bound never becomes the label (#75), but it is carried beside it. When the report
+# gave a range, the label is its LOW end: "40-45%" is stored as lvef = 40, lvef_upper = 45,
+# and an open-ended ">55%" as lvef = 55, lvef_upper = 100. The bound is read only from the
+# same measurement as the label and only for the field it bounds; biplane and 3D readings
+# are measured values with no bound. `add_lvef_range_columns` turns it into `lvef_upper`
+# and `lvef_label_form` (#117, #80). `lvef` and `ef_le_40` are unchanged.
+LVEF_RANGE_BOUND = {"lvef": "lvef_upper", "rest_lvef": "rest_lvef_upper"}
+LVEF_BOUND_IN_LIST = ", ".join(f"'{m}'" for m in LVEF_RANGE_BOUND.values())
+OPEN_RANGE_UPPER = 100.0  # how MIMIC-IV-Echo stores the high end of ">=X%"
+LVEF_LABEL_FORMS = ("single_value", "closed_range", "open_range", "measured", "invalid_bound")
+
+
+def lvef_bound_case(col: str) -> str:
+    """SQL CASE naming the range-bound field for label source `col`; NULL if it has none."""
+    whens = " ".join(f"WHEN '{m}' THEN '{b}'" for m, b in LVEF_RANGE_BOUND.items())
+    return f"CASE {col} {whens} END"
 
 
 def lvef_priority_case(col: str) -> str:
@@ -264,10 +284,35 @@ echo_with_lvef_any AS (
   JOIN lvef_candidates c USING (measurement_id)
 ),
 
+lvef_bounds AS (
+  -- High end of a reported range, one per measurement and bound field. Carried beside
+  -- the label as `lvef_upper_recorded`; it never enters the label chain (#75).
+  -- Missing and non-numeric bounds are dropped before the one-per-field pick, so an
+  -- empty row can never hide a real bound recorded for the same measurement.
+  SELECT measurement_id, bound_measurement, bound_value
+  FROM (
+    SELECT measurement_id,
+           measurement AS bound_measurement,
+           measurement_datetime,
+           SAFE_CAST(TRIM(REPLACE(result, '%', '')) AS FLOAT64) AS bound_value
+    FROM `{ECHO_STRUCTURED}`
+    WHERE measurement IN ({LVEF_BOUND_IN_LIST})
+  )
+  WHERE bound_value IS NOT NULL
+  QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY measurement_id, bound_measurement
+            ORDER BY measurement_datetime, bound_value
+          ) = 1
+),
+
 echo_with_lvef AS (
-  SELECT subject_id, echo_study_id, echo_datetime, measurement_id,
-         lvef_value, lvef_measurement
-  FROM echo_with_lvef_any
+  SELECT a.subject_id, a.echo_study_id, a.echo_datetime, a.measurement_id,
+         a.lvef_value, a.lvef_measurement,
+         b.bound_value AS lvef_upper_recorded
+  FROM echo_with_lvef_any a
+  LEFT JOIN lvef_bounds b
+    ON b.measurement_id = a.measurement_id
+   AND b.bound_measurement = {lvef_bound_case("a.lvef_measurement")}
   WHERE accepted
 ),
 
@@ -298,7 +343,7 @@ echo_with_ecg_subject AS (
 echo_adm AS (
   -- Echo study that falls inside an admission (earliest if several overlap).
   SELECT el.subject_id, el.echo_study_id, el.echo_datetime,
-         el.lvef_value, el.lvef_measurement,
+         el.lvef_value, el.lvef_measurement, el.lvef_upper_recorded,
          a.hadm_id, a.admittime, a.dischtime,
          a.race, a.insurance, a.marital_status, a.language
   FROM echo_with_ecg_subject el
@@ -313,7 +358,7 @@ echo_adm AS (
 ecg_pairs AS (
   -- Nearest ECG occurring within the SAME admission window. Deterministic ties.
   SELECT ea.subject_id, ea.echo_study_id, ea.echo_datetime,
-         ea.lvef_value, ea.lvef_measurement,
+         ea.lvef_value, ea.lvef_measurement, ea.lvef_upper_recorded,
          ea.hadm_id, ea.admittime, ea.dischtime,
          ea.race, ea.insurance, ea.marital_status, ea.language,
          r.study_id  AS ecg_record_id,
@@ -342,6 +387,7 @@ final AS (
     ROUND(p.delta_hours, 4) AS delta_hours,
     p.lvef_value AS lvef,
     p.lvef_measurement,
+    p.lvef_upper_recorded,
     (p.lvef_value <= 40) AS ef_le_40,
     p.ecg_file_name,
     p.ecg_path,
@@ -365,7 +411,7 @@ ecg_pairs AS (
   -- Nearest ECG in [-before, +after] of the echo. Negative delta = ECG precedes
   -- the echo. Nearest by absolute gap; deterministic ties.
   SELECT el.subject_id, el.echo_study_id, el.echo_datetime, el.measurement_id,
-         el.lvef_value, el.lvef_measurement,
+         el.lvef_value, el.lvef_measurement, el.lvef_upper_recorded,
          r.study_id  AS ecg_record_id,
          r.ecg_time,
          r.file_name AS ecg_file_name,
@@ -407,6 +453,7 @@ final AS (
     ROUND(p.delta_hours, 4) AS delta_hours,
     p.lvef_value AS lvef,
     p.lvef_measurement,
+    p.lvef_upper_recorded,
     (p.lvef_value <= 40) AS ef_le_40,
     p.ecg_file_name,
     p.ecg_path,
@@ -560,6 +607,7 @@ def write_cohort_summary(
             "lvef_valid_range": [lvef_min, lvef_max],
             "out_of_range_or_nonnumeric": "dropped",
             "range_upper_bounds_excluded": list(LVEF_EXCLUDED_BOUNDS),
+            "range_upper_bounds_carried_as": "lvef_upper (not a label)",
             "note": (
                 "Missing / out-of-range LVEF is dropped upstream in SQL, "
                 "so the in-cohort missing rate is 0 by construction. "
@@ -570,10 +618,49 @@ def write_cohort_summary(
             ),
         },
     }
+    if "lvef_label_form" in cohort:
+        counts = cohort["lvef_label_form"].value_counts()
+        summary["lvef_label_form"] = {form: int(counts.get(form, 0)) for form in LVEF_LABEL_FORMS}
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as f:
         json.dump(summary, f, indent=2)
     return summary
+
+
+def add_lvef_range_columns(cohort: pd.DataFrame) -> pd.DataFrame:
+    """Turn the recorded range bound into `lvef_upper` and `lvef_label_form`, in place.
+
+    `lvef_upper` is the high end of the range the report gave, or missing. It is missing
+    when the label was a single value (no bound, or a bound equal to the label), when the
+    label came from a measured source (biplane, 3D), or when the bound is unusable (below
+    the label, or above 100). `lvef_label_form` says which:
+
+      single_value  - one number was reported
+      closed_range  - e.g. "40-45%": label 40, lvef_upper 45
+      open_range    - e.g. ">55%": label 55, lvef_upper 100
+      measured      - biplane or 3D reading, no bound field
+      invalid_bound - a bound was recorded but cannot be the high end of the label's range
+
+    The raw `lvef_upper_recorded` column from SQL is consumed. `lvef` and `ef_le_40` are
+    not touched: the label stays the low end, as before.
+    """
+    lvef = pd.to_numeric(cohort["lvef"], errors="coerce")
+    if "lvef_upper_recorded" in cohort:
+        raw = pd.to_numeric(cohort.pop("lvef_upper_recorded"), errors="coerce")
+    else:
+        raw = pd.Series(np.nan, index=cohort.index)
+    has_bound_field = cohort["lvef_measurement"].isin(list(LVEF_RANGE_BOUND)).to_numpy()
+    ranged = has_bound_field & (raw > lvef).to_numpy() & (raw <= OPEN_RANGE_UPPER).to_numpy()
+    invalid = has_bound_field & raw.notna().to_numpy() & ~ranged & (raw != lvef).to_numpy()
+
+    form = np.full(len(cohort), "single_value", dtype=object)
+    form[~has_bound_field] = "measured"
+    form[ranged] = "closed_range"
+    form[ranged & (raw == OPEN_RANGE_UPPER).to_numpy()] = "open_range"
+    form[invalid] = "invalid_bound"
+    cohort["lvef_upper"] = raw.where(ranged).astype(float)
+    cohort["lvef_label_form"] = form
+    return cohort
 
 
 def add_age_bands(cohort: pd.DataFrame) -> pd.DataFrame:
@@ -868,6 +955,7 @@ def main() -> None:
     )
 
     add_age_bands(cohort)
+    add_lvef_range_columns(cohort)
 
     if args.format == "parquet":
         out_path = out_dir / "paired.parquet"
