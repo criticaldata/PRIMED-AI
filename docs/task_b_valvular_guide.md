@@ -1,6 +1,6 @@
 # Task B: Valvular Hemodynamic Disease Framework
 
-This document outlines the complete implementation, clinical validation, and deployment evaluation protocol for **Task B: Valvular Hemodynamic Disease** (Aortic Stenosis, Mitral Regurgitation, Tricuspid Regurgitation) in PRIMED-AI.
+This document outlines the implementation and the planned evaluation protocol for **Task B: Valvular Hemodynamic Disease** (Aortic Stenosis, Mitral Regurgitation, Tricuspid Regurgitation) in PRIMED-AI.
 
 ---
 
@@ -39,44 +39,57 @@ The core scientific question:
 
 ---
 
-## 3. Cohort Summary & Prevalence
+## 3. Status: no results yet
 
-From 10,000 candidate clinical records with matched 12-lead ECGs:
-- **Total Labeled Studies:** 8,732
-- **Unique Patients:** 7,766
+Task B has code and no reported results. Nothing here has been run on real EchoJEPA or
+HuBERT-ECG embeddings.
 
-| Condition | ICD-10 Code | Total Positive Cases | Prevalence (%) |
-|---|---|---|---|
-| **Aortic Stenosis (AS Mod/Sev)** | `I35.0` | 1,322 | 15.1% |
-| **Mitral Regurgitation (MR Mod/Sev)** | `I34.0` | 2,309 | 26.4% |
-| **Tricuspid Regurgitation (TR Mod/Sev)** | `I07.1` | 1,217 | 13.9% |
+Earlier versions of this guide carried a cohort prevalence table and a held-out AUROC
+table. Both are removed:
 
-### Concordance with Billing Records:
-- **ICD-10 Recall:** 100.0% across all confirmed diagnostic codes.
-- **Subclinical Detection:** Discovered additional moderate/severe valvular findings documented in echo reports that were not listed as primary hospital billing discharge codes.
+- The AUROC and loud-vs-silent numbers came from `scripts/train_valvular_probes.py` at a
+  time when it built its inputs from the labels (Gaussian noise plus a shift on fixed
+  dimensions for positive rows). They measured that planted shift, not the encoders. See
+  #91.
+- The prevalence table came from one `--limit 10000` extraction with no saved artifact, and
+  the query has no `ORDER BY`, so it can't be reproduced. Its "ICD-10 recall 100%" was true
+  by construction, since an ICD code is one of the inputs to the label. See #94.
+
+The scripts now refuse to run without real embeddings: the manifest builder fails when an
+embedding parquet is missing, and the dataset and both training scripts fail on a manifest
+with no embedding columns.
+
+What has to happen before numbers go back in is tracked under the Task B milestone,
+starting with the label source audit (#92), study-level labels (#94) and the paired
+manifest with a prevalence gate (#95).
 
 ---
 
-## 4. Modality-Failure & Deployment Results (Held-Out Test Set, $n=1,777$)
+## 4. Known limits of the current code
 
-| Condition | Multimodal Full AUROC [95% CI] | Drop-ECG (Echo Only) | Drop-Echo (ECG Only) |
-|---|---|---|---|
-| **Aortic Stenosis (AS Mod/Sev)** | **0.818** [0.791, 0.847] | 0.803 | 0.631 |
-| **Mitral Regurgitation (MR Mod/Sev)** | **0.814** [0.790, 0.836] | 0.810 | 0.617 |
-| **Tricuspid Regurgitation (TR Mod/Sev)** | **0.759** [0.726, 0.790] | 0.781 | 0.560 |
-
-### Loud vs. Silent Missing-Modality Failure Profile (Echo Dropped):
-- **Mitral Regurgitation:** 169 induced critical misses $\rightarrow$ 147 Silent ($87.0\%$), 22 Loud ($13.0\%$).
-- **Aortic Stenosis:** 23 induced critical misses $\rightarrow$ 23 Silent ($100.0\%$).
-- **Tricuspid Regurgitation:** 13 induced critical misses $\rightarrow$ 13 Silent ($100.0\%$).
+- Labels are admission-level, from discharge summaries, with `grade >= 2 OR ICD code`
+  as the gate. They are not tied to an echo study (#94).
+- The manifest joins embeddings on `subject_id`, not on the study (#95).
+- Loud-vs-silent is computed inline with fixed 0.5 / 0.35 thresholds and does not go
+  through `primed_ai.failure` (#98).
+- Clip-level echo embeddings (`(n_clips, 1024)`) are mean-pooled to one vector per study
+  at load; no Task B probe takes clip tokens yet.
+- Rows without a usable embedding in both modalities are dropped at load, with the count
+  logged. They are never zero-filled.
 
 ---
 
 ## 5. Quickstart & Reproducibility
 
+### Install the NER dependencies:
+```bash
+pip install -e ".[valvular]"
+```
+
 ### Run Clinical NER Extraction:
 ```bash
-python scripts/extract_valvular_labels.py --limit 10000
+export GCP_PROJECT_ID=<your-billing-gcp-project>
+python scripts/extract_valvular_labels.py
 ```
 
 ### Generate Subject-Level Splits:
@@ -86,6 +99,11 @@ python scripts/make_splits.py \
   --output cohort/valvular_cohort_with_splits.parquet \
   --subject-splits cohort/valvular_subject_splits.csv \
   --manifest logs/valvular_splits.json
+```
+
+### Build the manifest (needs both embedding parquets):
+```bash
+python scripts/build_valvular_manifest.py
 ```
 
 ### Train Cross-Attention Neural Probes & Evaluate MFA:

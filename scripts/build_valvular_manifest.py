@@ -18,7 +18,6 @@ import json
 import logging
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
@@ -27,8 +26,8 @@ log = logging.getLogger("build_valvular_manifest")
 
 def build_valvular_manifest(
     cohort_path: Path,
-    echo_path: Path | None,
-    ecg_path: Path | None,
+    echo_path: Path,
+    ecg_path: Path,
     out_manifest: Path,
     out_meta_csv: Path,
     out_summary_json: Path,
@@ -36,32 +35,17 @@ def build_valvular_manifest(
     log.info("Loading valvular cohort from %s", cohort_path)
     cohort = pd.read_parquet(cohort_path)
 
-    # 1. Join or populate Echo embeddings
-    if echo_path and echo_path.exists():
-        log.info("Joining EchoJEPA embeddings from %s", echo_path)
-        echo_df = pd.read_parquet(echo_path)
-        cohort = cohort.merge(echo_df, on="subject_id", how="left")
-    else:
-        log.info("Echo embedding path not specified; generating placeholder vectors.")
-        # Store as float32 list
-        rng = np.random.default_rng(42)
-        cohort["echo_embedding"] = [
-            rng.normal(0, 1, 1024).astype(np.float32).tolist() for _ in range(len(cohort))
-        ]
-        cohort["has_echo_embedding"] = True
-
-    # 2. Join or populate ECG embeddings
-    if ecg_path and ecg_path.exists():
-        log.info("Joining HuBERT-ECG embeddings from %s", ecg_path)
-        ecg_df = pd.read_parquet(ecg_path)
-        cohort = cohort.merge(ecg_df, on="subject_id", how="left")
-    else:
-        log.info("ECG embedding path not specified; generating placeholder vectors.")
-        rng = np.random.default_rng(42)
-        cohort["ecg_embedding"] = [
-            rng.normal(0, 1, 768).astype(np.float32).tolist() for _ in range(len(cohort))
-        ]
-        cohort["has_ecg_embedding"] = True
+    for name, path, col in (
+        ("EchoJEPA", echo_path, "echo_embedding"),
+        ("HuBERT-ECG", ecg_path, "ecg_embedding"),
+    ):
+        if not path.is_file():
+            raise FileNotFoundError(f"{name} embeddings not found at {path}")
+        log.info("Joining %s embeddings from %s", name, path)
+        cohort = cohort.merge(pd.read_parquet(path), on="subject_id", how="left")
+        if col not in cohort.columns:
+            raise KeyError(f"{path} has no {col} column")
+        log.info("%d of %d rows have a %s", cohort[col].notna().sum(), len(cohort), col)
 
     out_manifest.parent.mkdir(parents=True, exist_ok=True)
     out_meta_csv.parent.mkdir(parents=True, exist_ok=True)
@@ -128,8 +112,8 @@ def main():
 
     summary = build_valvular_manifest(
         cohort_path=Path(args.cohort),
-        echo_path=Path(args.echo) if Path(args.echo).exists() else None,
-        ecg_path=Path(args.ecg) if Path(args.ecg).exists() else None,
+        echo_path=Path(args.echo),
+        ecg_path=Path(args.ecg),
         out_manifest=Path(args.out_manifest),
         out_meta_csv=Path(args.out_meta_csv),
         out_summary_json=Path(args.out_summary),

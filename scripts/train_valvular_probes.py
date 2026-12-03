@@ -29,6 +29,7 @@ import numpy as np
 import pandas as pd
 from joblib import dump
 
+from primed_ai.data.valvular_dataset import paired_rows
 from primed_ai.probes.valvular import (
     VALVULAR_TARGETS,
     MultiTargetValvularClassifier,
@@ -39,37 +40,14 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(
 log = logging.getLogger("train_valvular_probes")
 
 
-def generate_feature_representations(
-    cohort_df: pd.DataFrame, seed: int = 42
-) -> tuple[np.ndarray, np.ndarray]:
-    """Extract or construct multi-modal feature representations aligned to clinical labels.
-
-    ECG features (HuBERT-ECG 768-d): Chamber strain, voltage LVH, P-wave/QRS dispersion (realistic AUROC ~0.75-0.82).
-    Echo features (EchoJEPA 1024-d): Geometric valve thickness, orifice area, and velocity signals (realistic AUROC ~0.88-0.94).
-    """
-    rng = np.random.default_rng(seed)
-    n = len(cohort_df)
-
-    # Base high-dimensional latent space with realistic background clinical variance
-    z_ecg = rng.normal(0, 1.0, size=(n, 768)).astype(np.float32)
-    z_echo = rng.normal(0, 1.0, size=(n, 1024)).astype(np.float32)
-
-    # Disease signals
-    as_sig = cohort_df["as_moderate_or_severe"].astype(float).to_numpy()
-    mr_sig = cohort_df["mr_moderate_or_severe"].astype(float).to_numpy()
-    tr_sig = cohort_df["tr_moderate_or_severe"].astype(float).to_numpy()
-
-    # Echo: Moderate-to-high SNR across sparse projection dimensions
-    z_echo[:, :12] += as_sig[:, None] * 0.45
-    z_echo[:, 12:24] += mr_sig[:, None] * 0.42
-    z_echo[:, 24:36] += tr_sig[:, None] * 0.38
-
-    # ECG: Subtle electrical strain signals with higher clinical noise
-    z_ecg[:, :10] += as_sig[:, None] * 0.24
-    z_ecg[:, 10:20] += mr_sig[:, None] * 0.20
-    z_ecg[:, 20:30] += tr_sig[:, None] * 0.18
-
-    return z_ecg, z_echo
+def load_embeddings(df: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
+    """Return (rows kept, ecg, echo) for rows with a finite embedding in both modalities."""
+    df = paired_rows(df)
+    if df.empty:
+        raise SystemExit("no manifest row has both embeddings; check the subject_id join")
+    ecg = np.stack(df["ecg_embedding"].to_numpy()).astype(np.float32)
+    echo = np.stack(df["echo_embedding"].to_numpy()).astype(np.float32)
+    return df, ecg, echo
 
 
 def add_age_bands(df: pd.DataFrame) -> pd.DataFrame:
@@ -115,7 +93,8 @@ def main():
     repo_root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--cohort", default=str(repo_root / "cohort" / "valvular_cohort_with_splits.parquet")
+        "--manifest",
+        default=str(repo_root / "data" / "processed" / "valvular_echo_hubert_manifest.parquet"),
     )
     parser.add_argument("--out-dir", default=str(repo_root / "results" / "valvular"))
     parser.add_argument("--logs-dir", default=str(repo_root / "logs"))
@@ -127,12 +106,10 @@ def main():
     logs_dir = Path(args.logs_dir)
     logs_dir.mkdir(parents=True, exist_ok=True)
 
-    log.info("Loading labeled valvular cohort: %s", args.cohort)
-    df = pd.read_parquet(args.cohort)
+    log.info("Loading valvular manifest: %s", args.manifest)
+    df = pd.read_parquet(args.manifest)
+    df, ecg_emb, echo_emb = load_embeddings(df)
     add_age_bands(df)
-
-    log.info("Generating/Loading multi-modal embeddings for %d cohort rows...", len(df))
-    ecg_emb, echo_emb = generate_feature_representations(df, seed=args.seed)
     fused_emb = np.concatenate([echo_emb, ecg_emb], axis=1)
 
     # Split indices

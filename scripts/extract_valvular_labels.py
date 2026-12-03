@@ -15,13 +15,15 @@ Also computes binary clinical gates:
 Pairs each finding with the nearest 12-lead ECG in MIMIC-IV-ECG.
 Outputs:
   - cohort/valvular_cohort.parquet
-  - cohort/valvular_cohort.csv
   - logs/valvular_extraction_summary.json
+
+The NER needs the optional extra: pip install -e ".[valvular]"
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import logging
 import os
@@ -38,18 +40,20 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger("extract_valvular_labels")
 
-import medspacy  # noqa: E402
-from loguru import logger as loguru_logger  # noqa: E402
-from medspacy.context import ConTextRule  # noqa: E402
-from medspacy.ner import TargetRule  # noqa: E402
-
-# Silence internal verbose logs
-loguru_logger.disable("PyRuSH")
-logging.getLogger("PyRuSH").setLevel(logging.WARNING)
+GIB = 1024**3
 
 
-# Build and cache MedSpacy Clinical NER + ConText NLP pipeline (fast & silent)
+@functools.cache
 def build_clinical_nlp_pipeline():
+    # imported here so the rest of the module works without the valvular extra
+    import medspacy
+    from loguru import logger as loguru_logger
+    from medspacy.context import ConTextRule
+    from medspacy.ner import TargetRule
+
+    loguru_logger.disable("PyRuSH")
+    logging.getLogger("PyRuSH").setLevel(logging.WARNING)
+
     nlp = medspacy.load(medspacy_enable=["medspacy_target_matcher", "medspacy_context"])
     if "sentencizer" not in nlp.pipe_names:
         nlp.add_pipe("sentencizer", before="medspacy_target_matcher")
@@ -104,8 +108,6 @@ def build_clinical_nlp_pipeline():
     return nlp
 
 
-CLINICAL_NLP = build_clinical_nlp_pipeline()
-
 # Quantitative Doppler and LVEF patterns
 RE_AVA_SEV = re.compile(
     r"aortic\s+valve\s+area\s*(?:<|<=|is|of|\:)?\s*0?\.[0-9]\s*cm\^?2", re.IGNORECASE
@@ -153,7 +155,7 @@ def parse_echo_text_with_ner(raw_text: str) -> dict:
         }
 
     text = " ".join(lines)
-    doc = CLINICAL_NLP(text)
+    doc = build_clinical_nlp_pipeline()(text)
 
     res = {
         "as_grade": None,
@@ -228,7 +230,7 @@ def build_bigquery_client(project: str) -> bigquery.Client:
 
 
 def fetch_discharge_notes_with_ecg(
-    client: bigquery.Client, limit: int | None = None
+    client: bigquery.Client, limit: int | None = None, max_gib: float = 25.0
 ) -> pd.DataFrame:
     """Fetch discharge summaries matched with nearest ECG record within admission."""
     limit_clause = f"LIMIT {limit}" if limit else ""
@@ -288,18 +290,29 @@ def fetch_discharge_notes_with_ecg(
     WHERE (LOWER(n.text) LIKE '%aortic valve%' OR LOWER(n.text) LIKE '%mitral valve%' OR LOWER(n.text) LIKE '%tricuspid valve%' OR LOWER(n.text) LIKE '%echocardiogram%')
     {limit_clause}
     """
-    log.info("Running BigQuery query for discharge notes with matched ECGs...")
-    return client.query(query).to_dataframe()
+    # a cached result estimates as 0 bytes, which would wave any query through the cap
+    dry = client.query(
+        query, job_config=bigquery.QueryJobConfig(dry_run=True, use_query_cache=False)
+    )
+    estimate = dry.total_bytes_processed / GIB
+    log.info("Dry-run estimate: %.2f GiB (cap %.0f GiB)", estimate, max_gib)
+    if estimate > max_gib:
+        raise SystemExit(f"query would scan {estimate:.1f} GiB, over the {max_gib:g} GiB cap")
+    cfg = bigquery.QueryJobConfig(maximum_bytes_billed=int(max_gib * GIB))
+    return client.query(query, job_config=cfg).to_dataframe()
 
 
 def main():
     repo_root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project", default=os.getenv("GCP_PROJECT_ID", "datascience-373702"))
+    parser.add_argument("--project", default=os.getenv("GCP_PROJECT_ID"))
+    parser.add_argument("--max-bytes-billed-gib", type=float, default=25.0)
     parser.add_argument("--limit", type=int, default=None, help="Optional row limit for test runs")
     parser.add_argument("--output-dir", default=str(repo_root / "cohort"))
     parser.add_argument("--logs-dir", default=str(repo_root / "logs"))
     args = parser.parse_args()
+    if not args.project:
+        parser.error("set GCP_PROJECT_ID or pass --project (your billing project)")
 
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -307,7 +320,7 @@ def main():
     logs_dir.mkdir(parents=True, exist_ok=True)
 
     client = build_bigquery_client(args.project)
-    df = fetch_discharge_notes_with_ecg(client, limit=args.limit)
+    df = fetch_discharge_notes_with_ecg(client, limit=args.limit, max_gib=args.max_bytes_billed_gib)
     log.info("Fetched %d candidate discharge notes with matched ECGs.", len(df))
 
     log.info("Parsing valvular text findings with MedSpacy Clinical NER...")
@@ -347,15 +360,12 @@ def main():
                 "age": int(row["age"]) if pd.notna(row["age"]) else None,
                 "race": row["race"],
                 "as_grade": as_grade,
-                "as_evidence": parsed["as_evidence"],
                 "as_moderate_or_severe": as_mod_sev,
                 "icd_as": int(row["icd_as"]),
                 "mr_grade": mr_grade,
-                "mr_evidence": parsed["mr_evidence"],
                 "mr_moderate_or_severe": mr_mod_sev,
                 "icd_mr": int(row["icd_mr"]),
                 "tr_grade": tr_grade,
-                "tr_evidence": parsed["tr_evidence"],
                 "tr_moderate_or_severe": tr_mod_sev,
                 "icd_tr": int(row["icd_tr"]),
                 "lvef_extracted": parsed["lvef_extracted"],
@@ -377,10 +387,8 @@ def main():
 
     # Write files
     parquet_path = out_dir / "valvular_cohort.parquet"
-    csv_path = out_dir / "valvular_cohort.csv"
     labeled_cohort.to_parquet(parquet_path, index=False)
-    labeled_cohort.to_csv(csv_path, index=False)
-    log.info("Saved valvular cohort to %s and %s", parquet_path, csv_path)
+    log.info("Saved valvular cohort to %s", parquet_path)
 
     # Summary stats
     summary = {

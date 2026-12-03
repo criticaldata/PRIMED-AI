@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from primed_ai.probes.valvular import (
@@ -15,10 +16,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-try:
-    from scripts.extract_valvular_labels import parse_echo_text_with_ner
-except ImportError:  # medspacy and the BigQuery client stack are not core deps
-    parse_echo_text_with_ner = None
+from scripts.extract_valvular_labels import (  # noqa: E402
+    GIB,
+    fetch_discharge_notes_with_ecg,
+    parse_echo_text_with_ner,
+)
+from scripts.train_valvular_probes import load_embeddings  # noqa: E402
 
 
 def test_valvular_targets_defined():
@@ -74,11 +77,54 @@ def test_multitarget_valvular_classifier_fit_and_predict():
     assert eval_results["as_moderate_or_severe"].auroc >= 0.0
 
 
-@pytest.mark.skipif(
-    parse_echo_text_with_ner is None,
-    reason="medspacy (and the extraction script's other deps) not installed",
-)
+def test_classifier_accepts_array_of_penalties():
+    assert len(MultiTargetValvularClassifier(cs=np.logspace(-2, 0, 3)).cs) == 3
+
+
+def test_load_embeddings_needs_embedding_columns():
+    df = pd.DataFrame({"subject_id": [1, 2], "as_moderate_or_severe": [True, False]})
+    with pytest.raises(KeyError, match="echo_embedding"):
+        load_embeddings(df)
+
+
+def test_load_embeddings_drops_missing_and_nonfinite_rows():
+    echo = [np.ones(4, dtype=np.float32), None, np.ones(4, dtype=np.float32)]
+    ecg = [np.ones(3, dtype=np.float32), np.ones(3, dtype=np.float32), np.full(3, np.nan)]
+    df = pd.DataFrame({"subject_id": [1, 2, 3], "echo_embedding": echo, "ecg_embedding": ecg})
+
+    kept, ecg_emb, echo_emb = load_embeddings(df)
+
+    assert kept["subject_id"].tolist() == [1]
+    assert ecg_emb.shape == (1, 3)
+    assert echo_emb.shape == (1, 4)
+
+
+def test_extraction_query_stops_over_the_byte_cap():
+    class Job:
+        total_bytes_processed = 30 * GIB
+
+    class Client:
+        calls = 0
+
+        def query(self, sql, job_config):
+            self.calls += 1
+            assert job_config.dry_run
+            assert job_config.use_query_cache is False
+            return Job()
+
+    client = Client()
+    with pytest.raises(SystemExit, match="30.0 GiB"):
+        fetch_discharge_notes_with_ecg(client, max_gib=25)
+    assert client.calls == 1
+
+
+def test_ner_module_imports_without_medspacy():
+    # no valve keyword, so the pipeline is never built
+    assert parse_echo_text_with_ner("Patient is afebrile.")["as_grade"] is None
+
+
 def test_clinical_ner_extraction_negation_and_severity():
+    pytest.importorskip("medspacy")
     # Severe AS
     text1 = "Echocardiogram shows calcified aortic leaflets with severe aortic stenosis."
     res1 = parse_echo_text_with_ner(text1)
