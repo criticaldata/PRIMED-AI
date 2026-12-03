@@ -489,6 +489,10 @@ def test_neural_script_runs_with_a_single_class_validation_target(tmp_path, monk
     full = metrics["full_multimodal"]
     assert full[TARGETS[1]]["n_missing_label"] > 0
     assert full[TARGETS[0]]["n_auroc_replicates"] + full[TARGETS[0]]["n_auroc_discarded"] == 20
+    # 12 test patients with 2 studies each; intervals resample the patients
+    assert metrics["n_test"] == 24 and metrics["n_test_patients"] == 12
+    assert full[TARGETS[0]]["resampling_unit"] == "patient"
+    assert full[TARGETS[0]]["n_patients"] == 12
 
 
 def test_linear_script_runs_end_to_end(tmp_path, monkeypatch):
@@ -513,4 +517,8 @@ def test_linear_script_runs_end_to_end(tmp_path, monkeypatch):
         row = metrics[block][TARGETS[2]]
         assert row["n_missing_label"] > 0
         assert row["n_auroc_replicates"] + row["n_auroc_discarded"] == row["n_bootstrap"]
+        assert row["resampling_unit"] == "patient"
+    # 12 test patients with 3 studies each
+    assert metrics["n_test"] == 36 and metrics["n_test_patients"] == 12
+    assert metrics["ecg_only"][TARGETS[0]]["n_patients"] == 12
     assert (out_dir / "fairness_audit.json").is_file()

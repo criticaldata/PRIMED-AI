@@ -50,6 +50,34 @@ def auroc(y_true: np.ndarray, score: np.ndarray) -> float:
     return float("nan")
 
 
+def resample_indices(n: int, groups=None):
+    """Return ``draw(rng) -> row indices`` for one bootstrap replicate over ``n`` rows.
+
+    With ``groups`` (one id per row), whole groups are drawn with replacement, as many as
+    there are groups, and each drawn group brings all of its rows. Replicates then vary in
+    length by the group sizes. Without ``groups``, rows are drawn independently.
+    """
+    if groups is None:
+        return lambda rng: rng.integers(0, n, size=n)
+    groups = np.asarray(groups)
+    if len(groups) != n:
+        raise ValueError(f"groups has {len(groups)} entries for {n} rows")
+    if pd.isna(groups).any():
+        raise ValueError("groups has missing ids; every row needs a patient id")
+    # number groups in order of first appearance (np.unique would sort the ids), so that
+    # with one row per group the draw is the same row draw as the ungrouped case
+    codes, _ = pd.factorize(groups, sort=False)
+    order = np.argsort(codes, kind="stable")
+    bounds = np.r_[0, np.cumsum(np.bincount(codes))]
+    members = [order[bounds[g] : bounds[g + 1]] for g in range(len(bounds) - 1)]
+
+    def draw(rng):
+        picked = rng.integers(0, len(members), size=len(members))
+        return np.concatenate([members[g] for g in picked])
+
+    return draw
+
+
 def regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
     y_true = np.asarray(y_true, dtype=np.float64)
     y_pred = np.asarray(y_pred, dtype=np.float64)

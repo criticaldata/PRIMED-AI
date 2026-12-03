@@ -125,7 +125,7 @@ def evaluate_model_on_split(
     mask_ecg = mask_modality == "ecg"
 
     all_probs = {logit_key: [] for logit_key, _, _ in TARGET_KEYS}
-    all_labels, all_known = [], []
+    all_labels, all_known, all_subjects = [], [], []
 
     for batch in loader:
         echo, ecg, echo_mask = model_inputs(batch, device)
@@ -135,9 +135,11 @@ def evaluate_model_on_split(
             all_probs[logit_key].append(torch.sigmoid(out[logit_key]).cpu().numpy())
         all_labels.append(batch.labels.numpy())
         all_known.append(batch.label_known.numpy())
+        all_subjects.append(batch.subject_id.numpy())
 
     labels = np.concatenate(all_labels)
     label_known = np.concatenate(all_known)
+    subject_ids = np.concatenate(all_subjects)
     probs_dict = {
         target_name: np.concatenate(all_probs[logit_key])
         for logit_key, target_name, _ in TARGET_KEYS
@@ -159,10 +161,15 @@ def evaluate_model_on_split(
             "prevalence": round(float(y.mean()), 4) if len(y) else float("nan"),
         }
         if n_bootstrap > 0:
-            boot = bootstrap_ci(y, p, auroc_safe, n_bootstrap=n_bootstrap, seed=seed)
+            # patients, not studies, are resampled: a patient's studies are not independent
+            boot = bootstrap_ci(
+                y, p, auroc_safe, n_bootstrap=n_bootstrap, seed=seed, groups=subject_ids[known]
+            )
             metrics[target_name].update(
                 auroc_ci95=boot["ci95"],
                 n_bootstrap=boot["n_bootstrap"],
+                resampling_unit=boot["resampling_unit"],
+                n_patients=boot["n_patients"],
                 n_auroc_replicates=boot["n_replicates"],
                 n_auroc_discarded=boot["n_discarded"],
             )
@@ -172,6 +179,7 @@ def evaluate_model_on_split(
         "probs": probs_dict,
         "labels": labels,
         "label_known": label_known,
+        "subject_ids": subject_ids,
     }
 
 
@@ -341,6 +349,8 @@ def main():
         "n_train": len(loaders["train"].dataset),
         "n_val": len(loaders["val"].dataset),
         "n_test": len(loaders["test"].dataset),
+        "n_test_patients": int(np.unique(full_eval["subject_ids"]).size),
+        "bootstrap_resampling_unit": "patient",
         "missing_modality_masking": NEURAL_MASKING[args.model],
         "full_multimodal": full_eval["metrics"],
         "drop_ecg": drop_ecg_eval["metrics"],

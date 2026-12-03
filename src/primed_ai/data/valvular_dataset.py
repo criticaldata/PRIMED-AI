@@ -112,6 +112,16 @@ class ValvularMultimodalDataset(Dataset):
             )
         self.mask_modality = mask_modality
 
+        # subject_id used to default to 0 when absent, which makes every row one patient
+        # once intervals resample patients; refuse instead of guessing
+        if "subject_id" not in self.df.columns:
+            raise KeyError("subject_id not in the manifest; patient-level intervals need it")
+        if self.df["subject_id"].isna().any():
+            raise ValueError(
+                f"{int(self.df['subject_id'].isna().sum())} row(s) have no subject_id; "
+                "every study needs its patient id"
+            )
+
         absent = [t for t in VALVULAR_TARGETS if t not in self.df.columns]
         if absent:
             # row.get(target, False) used to read an absent column as all-negative
@@ -152,7 +162,7 @@ class ValvularMultimodalDataset(Dataset):
         )
 
         return {
-            "subject_id": int(row.get("subject_id", 0)),
+            "subject_id": int(row["subject_id"]),
             "echo_emb": torch.from_numpy(echo_vec),
             "ecg_emb": torch.from_numpy(ecg_vec),
             "labels": torch.from_numpy(labels.copy()),

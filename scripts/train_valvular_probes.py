@@ -152,29 +152,37 @@ def main():
     y_dict_te = {t: df.loc[te_mask, t].to_numpy() for t, _ in VALVULAR_TARGETS}
     # inner CV folds are grouped by patient, as the outer split is
     groups_tr = df.loc[tr_mask, "subject_id"].to_numpy()
+    # test intervals resample patients, so every test study needs its patient id
+    groups_te = df.loc[te_mask, "subject_id"].to_numpy()
+    if pd.isna(groups_te).any():
+        raise SystemExit("test rows without subject_id; patient-level intervals need it")
 
     def fit_probe(X: np.ndarray) -> MultiTargetValvularClassifier:
         return MultiTargetValvularClassifier(seed=args.seed).fit(X[tr_mask], y_dict_tr, groups_tr)
 
     log.info("1. Training Multi-Target ECG-Only Probe...")
     ecg_probe = fit_probe(ecg_emb)
-    ecg_eval_te = ecg_probe.evaluate(ecg_emb[te_mask], y_dict_te)
+    ecg_eval_te = ecg_probe.evaluate(ecg_emb[te_mask], y_dict_te, groups=groups_te)
 
     log.info("2. Training Multi-Target Echo-Only Probe...")
     echo_probe = fit_probe(echo_emb)
-    echo_eval_te = echo_probe.evaluate(echo_emb[te_mask], y_dict_te)
+    echo_eval_te = echo_probe.evaluate(echo_emb[te_mask], y_dict_te, groups=groups_te)
 
     log.info("3. Training Multi-Target Fused Multimodal Probe (Echo + ECG)...")
     fused_probe = fit_probe(fused_emb)
-    fused_eval_te = fused_probe.evaluate(fused_emb[te_mask], y_dict_te)
+    fused_eval_te = fused_probe.evaluate(fused_emb[te_mask], y_dict_te, groups=groups_te)
 
     # Missing modality simulation: the dropped block is zeroed after the scaler, i.e. set
     # to its training mean. Zeroing the raw embedding would reach the model as -mean/std.
     log.info("4. Evaluating Missing-Modality Robustness (Drop-Echo vs. Drop-ECG)...")
     echo_cols = np.arange(echo_emb.shape[1])
     ecg_cols = np.arange(echo_emb.shape[1], fused_emb.shape[1])
-    drop_echo_eval = fused_probe.evaluate(fused_emb[te_mask], y_dict_te, masked_columns=echo_cols)
-    drop_ecg_eval = fused_probe.evaluate(fused_emb[te_mask], y_dict_te, masked_columns=ecg_cols)
+    drop_echo_eval = fused_probe.evaluate(
+        fused_emb[te_mask], y_dict_te, masked_columns=echo_cols, groups=groups_te
+    )
+    drop_ecg_eval = fused_probe.evaluate(
+        fused_emb[te_mask], y_dict_te, masked_columns=ecg_cols, groups=groups_te
+    )
 
     # Summary table
     table_rows = []
@@ -224,6 +232,8 @@ def main():
         "n_train": int(tr_mask.sum()),
         "n_val": int(va_mask.sum()),
         "n_test": int(te_mask.sum()),
+        "n_test_patients": int(pd.unique(groups_te).size),
+        "bootstrap_resampling_unit": "patient",
         "missing_modality_masking": "standardized space (masked block set to its training mean)",
         "inner_cv": {
             "splitter": "StratifiedGroupKFold on subject_id",

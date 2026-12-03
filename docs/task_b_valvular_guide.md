@@ -89,6 +89,10 @@ manifest with a prevalence gate (#95).
 - Inner CV for the linear probes is `StratifiedGroupKFold` on `subject_id`. With few
   positive patients it uses fewer folds and logs it; with fewer than two it stops.
 - Bootstrap AUROC intervals report `n_auroc_replicates` and `n_auroc_discarded`.
+- Test intervals resample patients, not studies (`resample_indices(groups=subject_id)`,
+  as Task A's E07 does since #118): a drawn patient brings all of its studies. Each target
+  records `resampling_unit` and `n_patients`; `metrics.json` records `n_test_patients`.
+  A manifest without `subject_id`, or a row with a missing one, is an error.
 - Clip-level echo embeddings `(N_clips, 1024)` are padded per batch with an `echo_mask`
   for the neural probes, and mean-pooled per study for the linear probes.
 - The neural script selects its checkpoint on the mean validation AUROC over the targets

@@ -23,6 +23,8 @@ from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_s
 from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.preprocessing import StandardScaler
 
+from primed_ai.probes.common import resample_indices
+
 log = logging.getLogger("valvular_probes")
 
 VALVULAR_TARGETS = [
@@ -70,8 +72,17 @@ def bootstrap_ci(
     metric_fn: Callable,
     n_bootstrap: int = 1000,
     seed: int = 42,
+    groups=None,
 ) -> dict:
-    """Percentile 95% interval for ``metric_fn`` over row resamples.
+    """Percentile 95% interval for ``metric_fn`` over bootstrap resamples.
+
+    ``groups`` (one id per row, normally ``subject_id``) makes it a cluster bootstrap:
+    whole patients are drawn with replacement and every study of a drawn patient comes
+    along, as in Task A's E07 (``probes.common.resample_indices``). The split keeps a
+    patient on one side, but a patient can still have several studies in the test set,
+    and those studies are not independent, so a row-level resample reads them as more
+    evidence than they are and the interval comes out too narrow. Without ``groups``
+    rows are drawn independently and the draws are the same as before.
 
     A resample that draws a single class has no defined AUROC. Those replicates are
     dropped, so the interval rests on ``n_replicates`` rather than ``n_bootstrap``;
@@ -80,8 +91,9 @@ def bootstrap_ci(
     rng = np.random.default_rng(seed)
     scores = []
     n = len(y_true)
+    draw = resample_indices(n, groups)
     for _ in range(n_bootstrap if n else 0):
-        idx = rng.choice(n, size=n, replace=True)
+        idx = draw(rng)
         val = metric_fn(y_true[idx], y_score[idx])
         if not np.isnan(val):
             scores.append(val)
@@ -94,6 +106,8 @@ def bootstrap_ci(
     return {
         "ci95": ci95,
         "n_bootstrap": n_bootstrap,
+        "resampling_unit": "row" if groups is None else "patient",
+        "n_patients": None if groups is None else int(pd.unique(np.asarray(groups)).size),
         "n_replicates": len(scores),
         "n_discarded": n_bootstrap - len(scores),
     }
@@ -111,6 +125,8 @@ class ValvularEvaluationResult:
     probabilities: np.ndarray  # one per input row, including rows with no label
     label_known: np.ndarray  # False where the row had no label for this target
     n_bootstrap: int = 0
+    resampling_unit: str = "row"
+    n_patients: int | None = None  # distinct patients among the labelled rows
     n_auroc_replicates: int = 0
     n_auroc_discarded: int = 0
 
@@ -120,10 +136,12 @@ class ValvularEvaluationResult:
             "target_name": self.target_name,
             "n": int(self.label_known.sum()),
             "n_missing_label": int((~self.label_known).sum()),
+            "n_patients": self.n_patients,
             "prevalence": round(self.prevalence, 4),
             "auroc": round(self.auroc, 4),
             "auroc_ci95": self.auroc_ci95,
             "n_bootstrap": self.n_bootstrap,
+            "resampling_unit": self.resampling_unit,
             "n_auroc_replicates": self.n_auroc_replicates,
             "n_auroc_discarded": self.n_auroc_discarded,
             "auprc": round(self.auprc, 4),
@@ -231,15 +249,30 @@ class MultiTargetValvularClassifier:
         y_dict: dict[str, np.ndarray],
         n_bootstrap: int = 1000,
         masked_columns=None,
+        groups=None,
     ) -> dict[str, ValvularEvaluationResult]:
+        """Score each target on its labelled rows.
+
+        ``groups`` is the ``subject_id`` of each row of ``X``; with it the AUROC interval
+        resamples patients rather than studies (see ``bootstrap_ci``).
+        """
         probs = self.predict_proba(X, masked_columns=masked_columns)
+        if groups is not None:
+            groups = np.asarray(groups)
+            if len(groups) != len(X):
+                raise ValueError(f"groups has {len(groups)} entries for {len(X)} rows")
         results = {}
         for target, name in VALVULAR_TARGETS:
             if target in y_dict and target in probs:
                 y_all, known = label_arrays(y_dict[target])
                 y_true, score = y_all[known], probs[target][known]
                 boot = bootstrap_ci(
-                    y_true, score, auroc_safe, n_bootstrap=n_bootstrap, seed=self.seed
+                    y_true,
+                    score,
+                    auroc_safe,
+                    n_bootstrap=n_bootstrap,
+                    seed=self.seed,
+                    groups=None if groups is None else groups[known],
                 )
                 results[target] = ValvularEvaluationResult(
                     target=target,
@@ -252,6 +285,8 @@ class MultiTargetValvularClassifier:
                     probabilities=probs[target],
                     label_known=known,
                     n_bootstrap=boot["n_bootstrap"],
+                    resampling_unit=boot["resampling_unit"],
+                    n_patients=boot["n_patients"],
                     n_auroc_replicates=boot["n_replicates"],
                     n_auroc_discarded=boot["n_discarded"],
                 )
