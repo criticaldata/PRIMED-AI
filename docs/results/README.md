@@ -56,6 +56,39 @@ same-admission sensitivity cohorts, frozen-embedding coverage, query-cost estima
 the fixed pairing decision, and the four-row live-source drift relative to the corrected
 1,184-row local manifest. It contains no patient- or study-level identifiers.
 
+## Valve label audit
+
+`valve_label_audit.json` is the aggregate-only D10 (#92) audit of
+`mimiciv_echo.structured_measurement` as a study-level label source for aortic stenosis,
+mitral regurgitation and tricuspid regurgitation. It records the valve field inventory
+(fill rates, grade vocabularies, a bound and sentinel check on the numeric fields), the
+label rules, and coverage and positives per condition on every structured TTE, on the
+echo studies with video at several nearest-ECG windows, and on the paired cohort rebuilt
+live with `build_cohort.py`'s SQL (±24 h, ±48 h, same admission). The live ±24 h rebuild
+has 1,180 rows, so counts on the 1,184-row local manifest can differ by a few. It contains
+no patient- or study-level identifiers. Regenerate it with
+
+```bash
+python scripts/audit_valve_labels.py --project "$GCP_PROJECT_ID"
+```
+
+Two things to keep in mind when reading the aortic stenosis block:
+
+- The Doppler rule is mostly a source of negatives. On the ±24 h paired cohort the grade
+  field alone labels 135 studies, 51 of them positive (prevalence 0.378). Adding the rule
+  labels 900, 57 positive (0.063): 6 more positives and 759 more negatives. Peak velocity
+  is recorded in 84.9% of those studies, valve area in 18.2% and mean gradient in 21.1%,
+  so most of the added negatives rest on velocity alone. Velocity alone misses low-flow
+  low-gradient stenosis, which is concentrated in patients with a low ejection fraction.
+  A stricter negative definition (one that also needs an area or a mean gradient) is a
+  question for the label builder (#94), not for this audit.
+- A grade of "Present - not quantified" or "Cannot exclude" stays unlabelled whatever was
+  measured (`n_ungraded_present`, 1,143 of all TTE studies). The rule applies to a blank
+  grade only.
+
+The audit stops if any study has more than one row for a field, since the per-study pivot
+would otherwise keep one of them silently.
+
 ## Echo pooling ablation
 
 `pooling_ablation.json` is the aggregate-only E12 (#77) comparison of the pooled echo

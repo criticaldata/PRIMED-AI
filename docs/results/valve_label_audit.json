@@ -1,0 +1,2218 @@
+{
+  "task": "D10_valve_label_source_audit",
+  "issue": 92,
+  "run_date": "2026-11-29",
+  "sources": {
+    "echo_measurements": "physionet-data.mimiciv_echo.structured_measurement",
+    "echo_studies": "physionet-data.mimiciv_echo.echo_study_list",
+    "ecg_records": "physionet-data.mimiciv_ecg.record_list",
+    "admissions": "physionet-data.mimiciv_3_1_hosp.admissions",
+    "cohort_sql": "scripts/build_cohort.py::build_cte_sql (unchanged)"
+  },
+  "query_safety": {
+    "estimate_gib_per_query": {
+      "structured_tte": 1.244,
+      "video_studies": 0.024,
+      "paired_window_24h": 0.926,
+      "paired_window_48h": 0.926,
+      "paired_same_admission": 0.926
+    },
+    "estimate_gib_total": 4.046,
+    "max_gib_per_query": 25.0
+  },
+  "label_rules": {
+    "unit": "one label per echo study (measurement_id); the audit stops if any field has more than one row in a study",
+    "aortic_stenosis": {
+      "positive_grades": [
+        "Mod (1.0-1.5cm2)",
+        "Mod to severe (0.8-1.0cm2)",
+        "Severe (<1.0cm2)",
+        "Very severe (>5m/s;>60mmHg)",
+        "Severe (<0.6cm2/m2)",
+        "Low flow/low gradient severe"
+      ],
+      "severe_grades": [
+        "Severe (<1.0cm2)",
+        "Very severe (>5m/s;>60mmHg)",
+        "Severe (<0.6cm2/m2)",
+        "Low flow/low gradient severe"
+      ],
+      "negative_grades": [
+        "Minimal",
+        "Mild (>1.5cm2)",
+        "None, incr vel high output",
+        "None, incr grad from AR/stroke vol"
+      ],
+      "ungraded_treated_as_missing": [
+        "Present - not quantified",
+        "Cannot exclude"
+      ],
+      "doppler_rule_when_grade_blank": {
+        "av_pk_vel": ">= 3.0 (0 or outside [0.0, 7.0] = not recorded)",
+        "av_mean_grad": ">= 20.0 (0 or outside [0.0, 150.0] = not recorded)",
+        "av_area_continuity": "<= 1.5 (0 or outside [0.0, 6.0] = not recorded)"
+      },
+      "doppler_rule_not_applied_to": "prosthetic aortic valves (leaflet field or AVR structure)",
+      "not_labelable": "an ungraded grade, whatever was measured; or a blank grade with none of the three measurements recorded"
+    },
+    "mitral_regurgitation": {
+      "positive_grades": [
+        "Mod [2+]",
+        "Moderate-severe (3+)",
+        "Severe (4+)"
+      ],
+      "severe_grades": [
+        "Severe (4+)"
+      ],
+      "negative_grades": [
+        "Trivial",
+        "Physiologic",
+        "Mild (1+)",
+        "Mild-moderate (1-2+)"
+      ],
+      "ungraded_treated_as_missing": [
+        "Present, can't qualify",
+        "Incr MV grad from MR"
+      ],
+      "blank": "missing"
+    },
+    "tricuspid_regurgitation": {
+      "positive_grades": [
+        "Mod [2+]",
+        "Mod-severe [3+]",
+        "Severe [4+]",
+        "Torrential [4+++]"
+      ],
+      "severe_grades": [
+        "Severe [4+]",
+        "Torrential [4+++]"
+      ],
+      "negative_grades": [
+        "Trivial",
+        "Physiologic",
+        "Mild [1+]",
+        "Mild-mod [1-2+]"
+      ],
+      "ungraded_treated_as_missing": [
+        "Present, can't qualify"
+      ],
+      "blank": "missing"
+    }
+  },
+  "field_inventory_all_tte": {
+    "n_tte_studies": 179928,
+    "n_tte_subjects": 85292,
+    "fields": {
+      "aortic_stenosis": {
+        "type": "graded string",
+        "unit": null,
+        "n_studies_with_row": 179928,
+        "n_studies_non_blank": 21393,
+        "pct_of_tte_non_blank": 11.9,
+        "values": {
+          "Mild (>1.5cm2)": 6733,
+          "Mod (1.0-1.5cm2)": 4266,
+          "Severe (<1.0cm2)": 4210,
+          "Minimal": 2844,
+          "None, incr vel high output": 906,
+          "Present - not quantified": 633,
+          "Cannot exclude": 510,
+          "None, incr grad from AR/stroke vol": 493,
+          "Very severe (>5m/s;>60mmHg)": 235,
+          "Severe (<0.6cm2/m2)": 213,
+          "Low flow/low gradient severe": 178,
+          "Mod to severe (0.8-1.0cm2)": 172
+        }
+      },
+      "aortic_regurg": {
+        "type": "graded string",
+        "unit": null,
+        "n_studies_with_row": 179928,
+        "n_studies_non_blank": 62001,
+        "pct_of_tte_non_blank": 34.5,
+        "values": {
+          "Trace": 29796,
+          "Mild [1+]": 22973,
+          "Mild-mod [1-2+]": 4736,
+          "Mod [2+]": 2456,
+          "Trace (NL for prosthesis)": 1000,
+          "Mod-severe [3+]": 577,
+          "Severe [4+]": 248,
+          "Present": 215
+        }
+      },
+      "mitral_regurg": {
+        "type": "graded string",
+        "unit": null,
+        "n_studies_with_row": 179928,
+        "n_studies_non_blank": 160063,
+        "pct_of_tte_non_blank": 89.0,
+        "values": {
+          "Trivial": 83338,
+          "Mild (1+)": 42392,
+          "Mild-moderate (1-2+)": 13005,
+          "Mod [2+]": 10608,
+          "Moderate-severe (3+)": 4608,
+          "Physiologic": 4067,
+          "Severe (4+)": 1670,
+          "Present, can't qualify": 369,
+          "Incr MV grad from MR": 6
+        }
+      },
+      "tricuspid_regurg": {
+        "type": "graded string",
+        "unit": null,
+        "n_studies_with_row": 179928,
+        "n_studies_non_blank": 161208,
+        "pct_of_tte_non_blank": 89.6,
+        "values": {
+          "Trivial": 51672,
+          "Mild [1+]": 43512,
+          "Physiologic": 32597,
+          "Mild-mod [1-2+]": 13251,
+          "Mod [2+]": 11882,
+          "Mod-severe [3+]": 5084,
+          "Severe [4+]": 2509,
+          "Present, can't qualify": 700,
+          "Torrential [4+++]": 1
+        }
+      },
+      "mitral_stenosis": {
+        "type": "graded string",
+        "unit": null,
+        "n_studies_with_row": 179928,
+        "n_studies_non_blank": 28599,
+        "pct_of_tte_non_blank": 15.9,
+        "values": {
+          "No valvular": 25946,
+          "Mild MS from MAC": 1041,
+          "Mild (1.5-2.0cm2) Valvular": 599,
+          "Trivial": 422,
+          "Moderate MS from MAC": 215,
+          "Moderate (1.0-1.5cm2) Valvular": 209,
+          "Valvular - not quantified": 45,
+          "Severe (<1.0 cm2) Valvular": 35,
+          "Severe MS (<1.5 cm2) from MAC": 26,
+          "No MS gradient from MR": 24,
+          "Severe (1.0-1.5 cm2) Valvular": 22,
+          "Very severe (<1.0cm2) Valvular": 13,
+          "MVA may be OVERestimated due to AR": 2
+        }
+      },
+      "av_pk_vel": {
+        "type": "numeric",
+        "unit": "m/s",
+        "n_studies_non_blank": 158978,
+        "pct_of_tte_non_blank": 88.4,
+        "min": 0.0,
+        "p0_1": 0.6,
+        "p1": 0.8,
+        "median": 1.5,
+        "p99": 4.5,
+        "p99_9": 5.5,
+        "max": 8.0,
+        "n_zero": 4,
+        "n_negative": 0,
+        "plausible_range_used": [
+          0.3,
+          7.0
+        ],
+        "n_outside_plausible_range": 62,
+        "most_common_value": 1.3,
+        "most_common_value_share_pct": 11.05
+      },
+      "av_mean_grad": {
+        "type": "numeric",
+        "unit": "mm Hg",
+        "n_studies_non_blank": 32993,
+        "pct_of_tte_non_blank": 18.3,
+        "min": 0.0,
+        "p0_1": 1.0,
+        "p1": 2.0,
+        "median": 13.0,
+        "p99": 68.0,
+        "p99_9": 101.0,
+        "max": 944.0,
+        "n_zero": 8,
+        "n_negative": 0,
+        "plausible_range_used": [
+          0.0,
+          150.0
+        ],
+        "n_outside_plausible_range": 15,
+        "most_common_value": 10.0,
+        "most_common_value_share_pct": 6.33
+      },
+      "av_pk_grad": {
+        "type": "numeric",
+        "unit": "mm Hg",
+        "n_studies_non_blank": 36247,
+        "pct_of_tte_non_blank": 20.1,
+        "min": 0.0,
+        "p0_1": 2.0,
+        "p1": 3.0,
+        "median": 23.0,
+        "p99": 108.0,
+        "p99_9": 158.0,
+        "max": 734.0,
+        "n_zero": 14,
+        "n_negative": 0,
+        "plausible_range_used": [
+          0.0,
+          250.0
+        ],
+        "n_outside_plausible_range": 9,
+        "most_common_value": 18.0,
+        "most_common_value_share_pct": 4.61
+      },
+      "av_area_continuity": {
+        "type": "numeric",
+        "unit": "cm2",
+        "n_studies_non_blank": 24388,
+        "pct_of_tte_non_blank": 13.6,
+        "min": 0.0,
+        "p0_1": 0.3,
+        "p1": 0.5,
+        "median": 1.5,
+        "p99": 4.0,
+        "p99_9": 5.3,
+        "max": 11.3,
+        "n_zero": 6,
+        "n_negative": 0,
+        "plausible_range_used": [
+          0.1,
+          6.0
+        ],
+        "n_outside_plausible_range": 18,
+        "most_common_value": 1.0,
+        "most_common_value_share_pct": 6.89
+      },
+      "av_vti": {
+        "type": "numeric",
+        "unit": "cm",
+        "n_studies_non_blank": 15858,
+        "pct_of_tte_non_blank": 8.8,
+        "min": 1.8,
+        "p0_1": 10.0,
+        "p1": 15.0,
+        "median": 44.0,
+        "p99": 117.43,
+        "p99_9": 142.143,
+        "max": 180.0,
+        "n_zero": 0,
+        "n_negative": 0,
+        "plausible_range_used": [
+          5.0,
+          250.0
+        ],
+        "n_outside_plausible_range": 1,
+        "most_common_value": 40.0,
+        "most_common_value_share_pct": 2.38
+      },
+      "lvot_vti": {
+        "type": "numeric",
+        "unit": "cm",
+        "n_studies_non_blank": 116583,
+        "pct_of_tte_non_blank": 64.8,
+        "min": 0.0,
+        "p0_1": 6.0,
+        "p1": 9.0,
+        "median": 22.0,
+        "p99": 40.0,
+        "p99_9": 52.0,
+        "max": 112.0,
+        "n_zero": 10,
+        "n_negative": 0,
+        "plausible_range_used": [
+          3.0,
+          60.0
+        ],
+        "n_outside_plausible_range": 82,
+        "most_common_value": 20.0,
+        "most_common_value_share_pct": 7.09
+      },
+      "lvot_diam": {
+        "type": "numeric",
+        "unit": "cm",
+        "n_studies_non_blank": 133595,
+        "pct_of_tte_non_blank": 74.2,
+        "min": 0.0,
+        "p0_1": 1.3,
+        "p1": 1.6,
+        "median": 2.0,
+        "p99": 2.6,
+        "p99_9": 3.0,
+        "max": 20.0,
+        "n_zero": 4,
+        "n_negative": 0,
+        "plausible_range_used": [
+          1.0,
+          3.5
+        ],
+        "n_outside_plausible_range": 58,
+        "most_common_value": 2.0,
+        "most_common_value_share_pct": 30.37
+      },
+      "tr_velocity": {
+        "type": "numeric",
+        "unit": "m/s",
+        "n_studies_non_blank": 133278,
+        "pct_of_tte_non_blank": 74.1,
+        "min": 0.0,
+        "p0_1": 1.1,
+        "p1": 1.7,
+        "median": 2.6,
+        "p99": 4.2,
+        "p99_9": 4.8,
+        "max": 55.0,
+        "n_zero": 15,
+        "n_negative": 0,
+        "plausible_range_used": [
+          0.5,
+          6.5
+        ],
+        "n_outside_plausible_range": 24,
+        "most_common_value": 2.5,
+        "most_common_value_share_pct": 10.03
+      },
+      "tr_mmhg": {
+        "type": "numeric",
+        "unit": "mm Hg",
+        "n_studies_non_blank": 133621,
+        "pct_of_tte_non_blank": 74.3,
+        "min": 0.0,
+        "p0_1": 7.0,
+        "p1": 12.0,
+        "median": 27.0,
+        "p99": 70.0,
+        "p99_9": 93.0,
+        "max": 900.0,
+        "n_zero": 11,
+        "n_negative": 0,
+        "plausible_range_used": [
+          1.0,
+          170.0
+        ],
+        "n_outside_plausible_range": 13,
+        "most_common_value": 25.0,
+        "most_common_value_share_pct": 7.55
+      },
+      "mv_ero": {
+        "type": "numeric",
+        "unit": "cm2",
+        "n_studies_non_blank": 819,
+        "pct_of_tte_non_blank": 0.5,
+        "min": 0.0,
+        "p0_1": 0.0,
+        "p1": 0.0,
+        "median": 0.3,
+        "p99": 1.841,
+        "p99_9": 41.458,
+        "max": 57.0,
+        "n_zero": 49,
+        "n_negative": 0,
+        "plausible_range_used": [
+          0.01,
+          2.0
+        ],
+        "n_outside_plausible_range": 54,
+        "most_common_value": 0.3,
+        "most_common_value_share_pct": 20.27
+      },
+      "mv_regurg_vol": {
+        "type": "numeric",
+        "unit": "mL",
+        "n_studies_non_blank": 270,
+        "pct_of_tte_non_blank": 0.2,
+        "min": 3.0,
+        "p0_1": 4.883,
+        "p1": 13.0,
+        "median": 50.0,
+        "p99": 149.75,
+        "p99_9": 174.386,
+        "max": 176.0,
+        "n_zero": 0,
+        "n_negative": 0,
+        "plausible_range_used": [
+          1.0,
+          250.0
+        ],
+        "n_outside_plausible_range": 0,
+        "most_common_value": 57.0,
+        "most_common_value_share_pct": 3.33
+      },
+      "mv_mean_grad": {
+        "type": "numeric",
+        "unit": "mm Hg",
+        "n_studies_non_blank": 11736,
+        "pct_of_tte_non_blank": 6.5,
+        "min": 0.0,
+        "p0_1": 1.0,
+        "p1": 1.0,
+        "median": 4.0,
+        "p99": 16.0,
+        "p99_9": 62.0,
+        "max": 111.0,
+        "n_zero": 5,
+        "n_negative": 0,
+        "plausible_range_used": [
+          0.0,
+          40.0
+        ],
+        "n_outside_plausible_range": 20,
+        "most_common_value": 3.0,
+        "most_common_value_share_pct": 19.69
+      }
+    }
+  },
+  "coverage_structured_universe_no_video_required": {
+    "all_tte": {
+      "n_studies": 179928,
+      "n_subjects": 85292,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 20250,
+          "pct_labelled": 11.3,
+          "n_positive": 9274,
+          "n_positive_subjects": 5234,
+          "prevalence_among_labelled": 0.458
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 20250,
+          "pct_labelled": 11.3,
+          "n_positive": 4836,
+          "n_positive_subjects": 3149,
+          "prevalence_among_labelled": 0.2388
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 148203,
+          "pct_labelled": 82.4,
+          "n_positive": 9868,
+          "n_positive_subjects": 5616,
+          "prevalence_among_labelled": 0.0666
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 179928,
+          "pct_labelled": 100.0,
+          "n_positive": 9274,
+          "n_positive_subjects": 5234,
+          "prevalence_among_labelled": 0.0515
+        },
+        "pct_grade_recorded": 11.9,
+        "pct_av_peak_velocity_recorded": 88.4,
+        "pct_av_mean_gradient_recorded": 18.3,
+        "pct_av_area_recorded": 13.6,
+        "pct_any_of_three_measures_recorded": 88.4,
+        "n_ungraded_present": 1143,
+        "n_aortic_prosthesis": 11076
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 159688,
+          "pct_labelled": 88.8,
+          "n_positive": 16886,
+          "n_positive_subjects": 9599,
+          "prevalence_among_labelled": 0.1057
+        },
+        "severe": {
+          "n_labelled": 159688,
+          "pct_labelled": 88.8,
+          "n_positive": 1670,
+          "n_positive_subjects": 1158,
+          "prevalence_among_labelled": 0.0105
+        },
+        "n_ungraded_present": 375,
+        "n_mitral_prosthesis_ring_or_clip": 5576
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 160508,
+          "pct_labelled": 89.2,
+          "n_positive": 19476,
+          "n_positive_subjects": 11290,
+          "prevalence_among_labelled": 0.1213
+        },
+        "severe": {
+          "n_labelled": 160508,
+          "pct_labelled": 89.2,
+          "n_positive": 2510,
+          "n_positive_subjects": 1684,
+          "prevalence_among_labelled": 0.0156
+        },
+        "n_ungraded_present": 700,
+        "pct_tr_velocity_recorded": 74.1
+      },
+      "all_three_labelled": {
+        "n": 133174,
+        "pct": 74.0,
+        "n_any_positive": 28418
+      }
+    },
+    "tte_patient_has_any_ecg": {
+      "n_studies": 142477,
+      "n_subjects": 63074,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 16473,
+          "pct_labelled": 11.6,
+          "n_positive": 7563,
+          "n_positive_subjects": 4112,
+          "prevalence_among_labelled": 0.4591
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 16473,
+          "pct_labelled": 11.6,
+          "n_positive": 3956,
+          "n_positive_subjects": 2539,
+          "prevalence_among_labelled": 0.2402
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 117496,
+          "pct_labelled": 82.5,
+          "n_positive": 8050,
+          "n_positive_subjects": 4423,
+          "prevalence_among_labelled": 0.0685
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 142477,
+          "pct_labelled": 100.0,
+          "n_positive": 7563,
+          "n_positive_subjects": 4112,
+          "prevalence_among_labelled": 0.0531
+        },
+        "pct_grade_recorded": 12.2,
+        "pct_av_peak_velocity_recorded": 88.8,
+        "pct_av_mean_gradient_recorded": 18.5,
+        "pct_av_area_recorded": 13.3,
+        "pct_any_of_three_measures_recorded": 88.9,
+        "n_ungraded_present": 919,
+        "n_aortic_prosthesis": 9276
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 126599,
+          "pct_labelled": 88.9,
+          "n_positive": 14017,
+          "n_positive_subjects": 7655,
+          "prevalence_among_labelled": 0.1107
+        },
+        "severe": {
+          "n_labelled": 126599,
+          "pct_labelled": 88.9,
+          "n_positive": 1365,
+          "n_positive_subjects": 911,
+          "prevalence_among_labelled": 0.0108
+        },
+        "n_ungraded_present": 313,
+        "n_mitral_prosthesis_ring_or_clip": 4708
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 127134,
+          "pct_labelled": 89.2,
+          "n_positive": 16038,
+          "n_positive_subjects": 8940,
+          "prevalence_among_labelled": 0.1262
+        },
+        "severe": {
+          "n_labelled": 127134,
+          "pct_labelled": 89.2,
+          "n_positive": 2013,
+          "n_positive_subjects": 1305,
+          "prevalence_among_labelled": 0.0158
+        },
+        "n_ungraded_present": 605,
+        "pct_tr_velocity_recorded": 74.5
+      },
+      "all_three_labelled": {
+        "n": 104608,
+        "pct": 73.4,
+        "n_any_positive": 23381
+      }
+    },
+    "tte_with_ecg_within_168h": {
+      "n_studies": 73050,
+      "n_subjects": 43430,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 8174,
+          "pct_labelled": 11.2,
+          "n_positive": 3712,
+          "n_positive_subjects": 2598,
+          "prevalence_among_labelled": 0.4541
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 8174,
+          "pct_labelled": 11.2,
+          "n_positive": 2250,
+          "n_positive_subjects": 1700,
+          "prevalence_among_labelled": 0.2753
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 57208,
+          "pct_labelled": 78.3,
+          "n_positive": 3956,
+          "n_positive_subjects": 2778,
+          "prevalence_among_labelled": 0.0692
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 73050,
+          "pct_labelled": 100.0,
+          "n_positive": 3712,
+          "n_positive_subjects": 2598,
+          "prevalence_among_labelled": 0.0508
+        },
+        "pct_grade_recorded": 12.0,
+        "pct_av_peak_velocity_recorded": 84.9,
+        "pct_av_mean_gradient_recorded": 17.3,
+        "pct_av_area_recorded": 11.0,
+        "pct_any_of_three_measures_recorded": 85.0,
+        "n_ungraded_present": 628,
+        "n_aortic_prosthesis": 4956
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 62612,
+          "pct_labelled": 85.7,
+          "n_positive": 8295,
+          "n_positive_subjects": 5534,
+          "prevalence_among_labelled": 0.1325
+        },
+        "severe": {
+          "n_labelled": 62612,
+          "pct_labelled": 85.7,
+          "n_positive": 830,
+          "n_positive_subjects": 640,
+          "prevalence_among_labelled": 0.0133
+        },
+        "n_ungraded_present": 221,
+        "n_mitral_prosthesis_ring_or_clip": 2107
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 62590,
+          "pct_labelled": 85.7,
+          "n_positive": 9469,
+          "n_positive_subjects": 6338,
+          "prevalence_among_labelled": 0.1513
+        },
+        "severe": {
+          "n_labelled": 62590,
+          "pct_labelled": 85.7,
+          "n_positive": 1137,
+          "n_positive_subjects": 848,
+          "prevalence_among_labelled": 0.0182
+        },
+        "n_ungraded_present": 466,
+        "pct_tr_velocity_recorded": 71.6
+      },
+      "all_three_labelled": {
+        "n": 49166,
+        "pct": 67.3,
+        "n_any_positive": 12504
+      }
+    },
+    "tte_with_ecg_within_48h": {
+      "n_studies": 59381,
+      "n_subjects": 37172,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 6823,
+          "pct_labelled": 11.5,
+          "n_positive": 3163,
+          "n_positive_subjects": 2302,
+          "prevalence_among_labelled": 0.4636
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 6823,
+          "pct_labelled": 11.5,
+          "n_positive": 1945,
+          "n_positive_subjects": 1507,
+          "prevalence_among_labelled": 0.2851
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 45890,
+          "pct_labelled": 77.3,
+          "n_positive": 3365,
+          "n_positive_subjects": 2454,
+          "prevalence_among_labelled": 0.0733
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 59381,
+          "pct_labelled": 100.0,
+          "n_positive": 3163,
+          "n_positive_subjects": 2302,
+          "prevalence_among_labelled": 0.0533
+        },
+        "pct_grade_recorded": 12.4,
+        "pct_av_peak_velocity_recorded": 84.5,
+        "pct_av_mean_gradient_recorded": 18.1,
+        "pct_av_area_recorded": 11.6,
+        "pct_any_of_three_measures_recorded": 84.5,
+        "n_ungraded_present": 557,
+        "n_aortic_prosthesis": 4360
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 50846,
+          "pct_labelled": 85.6,
+          "n_positive": 7062,
+          "n_positive_subjects": 4971,
+          "prevalence_among_labelled": 0.1389
+        },
+        "severe": {
+          "n_labelled": 50846,
+          "pct_labelled": 85.6,
+          "n_positive": 721,
+          "n_positive_subjects": 580,
+          "prevalence_among_labelled": 0.0142
+        },
+        "n_ungraded_present": 188,
+        "n_mitral_prosthesis_ring_or_clip": 1690
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 50632,
+          "pct_labelled": 85.3,
+          "n_positive": 7917,
+          "n_positive_subjects": 5566,
+          "prevalence_among_labelled": 0.1564
+        },
+        "severe": {
+          "n_labelled": 50632,
+          "pct_labelled": 85.3,
+          "n_positive": 946,
+          "n_positive_subjects": 747,
+          "prevalence_among_labelled": 0.0187
+        },
+        "n_ungraded_present": 393,
+        "pct_tr_velocity_recorded": 71.5
+      },
+      "all_three_labelled": {
+        "n": 39416,
+        "pct": 66.4,
+        "n_any_positive": 10480
+      }
+    },
+    "tte_with_ecg_within_24h": {
+      "n_studies": 47836,
+      "n_subjects": 31296,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 5481,
+          "pct_labelled": 11.5,
+          "n_positive": 2592,
+          "n_positive_subjects": 1958,
+          "prevalence_among_labelled": 0.4729
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 5481,
+          "pct_labelled": 11.5,
+          "n_positive": 1600,
+          "n_positive_subjects": 1274,
+          "prevalence_among_labelled": 0.2919
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 36474,
+          "pct_labelled": 76.2,
+          "n_positive": 2755,
+          "n_positive_subjects": 2082,
+          "prevalence_among_labelled": 0.0755
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 47836,
+          "pct_labelled": 100.0,
+          "n_positive": 2592,
+          "n_positive_subjects": 1958,
+          "prevalence_among_labelled": 0.0542
+        },
+        "pct_grade_recorded": 12.5,
+        "pct_av_peak_velocity_recorded": 83.9,
+        "pct_av_mean_gradient_recorded": 18.6,
+        "pct_av_area_recorded": 11.8,
+        "pct_any_of_three_measures_recorded": 84.0,
+        "n_ungraded_present": 484,
+        "n_aortic_prosthesis": 3757
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 40918,
+          "pct_labelled": 85.5,
+          "n_positive": 5795,
+          "n_positive_subjects": 4232,
+          "prevalence_among_labelled": 0.1416
+        },
+        "severe": {
+          "n_labelled": 40918,
+          "pct_labelled": 85.5,
+          "n_positive": 600,
+          "n_positive_subjects": 492,
+          "prevalence_among_labelled": 0.0147
+        },
+        "n_ungraded_present": 157,
+        "n_mitral_prosthesis_ring_or_clip": 1391
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 40630,
+          "pct_labelled": 84.9,
+          "n_positive": 6434,
+          "n_positive_subjects": 4695,
+          "prevalence_among_labelled": 0.1584
+        },
+        "severe": {
+          "n_labelled": 40630,
+          "pct_labelled": 84.9,
+          "n_positive": 757,
+          "n_positive_subjects": 615,
+          "prevalence_among_labelled": 0.0186
+        },
+        "n_ungraded_present": 327,
+        "pct_tr_velocity_recorded": 71.1
+      },
+      "all_three_labelled": {
+        "n": 31324,
+        "pct": 65.5,
+        "n_any_positive": 8463
+      }
+    },
+    "tte_linked_to_video_study": {
+      "n_studies": 7156,
+      "n_subjects": 4545,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 882,
+          "pct_labelled": 12.3,
+          "n_positive": 417,
+          "n_positive_subjects": 282,
+          "prevalence_among_labelled": 0.4728
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 882,
+          "pct_labelled": 12.3,
+          "n_positive": 197,
+          "n_positive_subjects": 142,
+          "prevalence_among_labelled": 0.2234
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 5858,
+          "pct_labelled": 81.9,
+          "n_positive": 442,
+          "n_positive_subjects": 302,
+          "prevalence_among_labelled": 0.0755
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 7156,
+          "pct_labelled": 100.0,
+          "n_positive": 417,
+          "n_positive_subjects": 282,
+          "prevalence_among_labelled": 0.0583
+        },
+        "pct_grade_recorded": 12.8,
+        "pct_av_peak_velocity_recorded": 89.9,
+        "pct_av_mean_gradient_recorded": 22.1,
+        "pct_av_area_recorded": 19.1,
+        "pct_any_of_three_measures_recorded": 90.0,
+        "n_ungraded_present": 37,
+        "n_aortic_prosthesis": 581
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 6611,
+          "pct_labelled": 92.4,
+          "n_positive": 863,
+          "n_positive_subjects": 564,
+          "prevalence_among_labelled": 0.1305
+        },
+        "severe": {
+          "n_labelled": 6611,
+          "pct_labelled": 92.4,
+          "n_positive": 88,
+          "n_positive_subjects": 63,
+          "prevalence_among_labelled": 0.0133
+        },
+        "n_ungraded_present": 15,
+        "n_mitral_prosthesis_ring_or_clip": 258
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 6672,
+          "pct_labelled": 93.2,
+          "n_positive": 983,
+          "n_positive_subjects": 650,
+          "prevalence_among_labelled": 0.1473
+        },
+        "severe": {
+          "n_labelled": 6672,
+          "pct_labelled": 93.2,
+          "n_positive": 167,
+          "n_positive_subjects": 109,
+          "prevalence_among_labelled": 0.025
+        },
+        "n_ungraded_present": 17,
+        "pct_tr_velocity_recorded": 81.6
+      },
+      "all_three_labelled": {
+        "n": 5516,
+        "pct": 77.1,
+        "n_any_positive": 1406
+      }
+    }
+  },
+  "coverage_video_universe": {
+    "all_video_studies": {
+      "n_studies": 7228,
+      "n_subjects": 4572,
+      "n_with_measurement_id": 7167,
+      "n_distinct_measurement_ids": 7156,
+      "n_studies_sharing_a_measurement_id": 22,
+      "n_linked_to_structured_tte": 7167,
+      "n_with_report_note_id": 907,
+      "n_subjects_with_report_note_id": 653,
+      "report_note_types": {
+        "EC": 907
+      }
+    },
+    "linked_to_structured": {
+      "n_studies": 7167,
+      "n_subjects": 4545,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 884,
+          "pct_labelled": 12.3,
+          "n_positive": 418,
+          "n_positive_subjects": 282,
+          "prevalence_among_labelled": 0.4729
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 884,
+          "pct_labelled": 12.3,
+          "n_positive": 198,
+          "n_positive_subjects": 142,
+          "prevalence_among_labelled": 0.224
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 5864,
+          "pct_labelled": 81.8,
+          "n_positive": 443,
+          "n_positive_subjects": 302,
+          "prevalence_among_labelled": 0.0755
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 7167,
+          "pct_labelled": 100.0,
+          "n_positive": 418,
+          "n_positive_subjects": 282,
+          "prevalence_among_labelled": 0.0583
+        },
+        "pct_grade_recorded": 12.9,
+        "pct_av_peak_velocity_recorded": 89.9,
+        "pct_av_mean_gradient_recorded": 22.1,
+        "pct_av_area_recorded": 19.1,
+        "pct_any_of_three_measures_recorded": 89.9,
+        "n_ungraded_present": 37,
+        "n_aortic_prosthesis": 581
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 6617,
+          "pct_labelled": 92.3,
+          "n_positive": 864,
+          "n_positive_subjects": 564,
+          "prevalence_among_labelled": 0.1306
+        },
+        "severe": {
+          "n_labelled": 6617,
+          "pct_labelled": 92.3,
+          "n_positive": 88,
+          "n_positive_subjects": 63,
+          "prevalence_among_labelled": 0.0133
+        },
+        "n_ungraded_present": 15,
+        "n_mitral_prosthesis_ring_or_clip": 258
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 6678,
+          "pct_labelled": 93.2,
+          "n_positive": 984,
+          "n_positive_subjects": 650,
+          "prevalence_among_labelled": 0.1473
+        },
+        "severe": {
+          "n_labelled": 6678,
+          "pct_labelled": 93.2,
+          "n_positive": 167,
+          "n_positive_subjects": 109,
+          "prevalence_among_labelled": 0.025
+        },
+        "n_ungraded_present": 17,
+        "pct_tr_velocity_recorded": 81.5
+      },
+      "all_three_labelled": {
+        "n": 5520,
+        "pct": 77.0,
+        "n_any_positive": 1407
+      }
+    },
+    "linked_and_patient_has_any_ecg": {
+      "n_studies": 6540,
+      "n_subjects": 4066,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 825,
+          "pct_labelled": 12.6,
+          "n_positive": 385,
+          "n_positive_subjects": 259,
+          "prevalence_among_labelled": 0.4667
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 825,
+          "pct_labelled": 12.6,
+          "n_positive": 185,
+          "n_positive_subjects": 131,
+          "prevalence_among_labelled": 0.2242
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 5320,
+          "pct_labelled": 81.3,
+          "n_positive": 409,
+          "n_positive_subjects": 278,
+          "prevalence_among_labelled": 0.0769
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 6540,
+          "pct_labelled": 100.0,
+          "n_positive": 385,
+          "n_positive_subjects": 259,
+          "prevalence_among_labelled": 0.0589
+        },
+        "pct_grade_recorded": 13.1,
+        "pct_av_peak_velocity_recorded": 89.8,
+        "pct_av_mean_gradient_recorded": 22.9,
+        "pct_av_area_recorded": 19.7,
+        "pct_any_of_three_measures_recorded": 89.9,
+        "n_ungraded_present": 33,
+        "n_aortic_prosthesis": 563
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 6042,
+          "pct_labelled": 92.4,
+          "n_positive": 826,
+          "n_positive_subjects": 533,
+          "prevalence_among_labelled": 0.1367
+        },
+        "severe": {
+          "n_labelled": 6042,
+          "pct_labelled": 92.4,
+          "n_positive": 86,
+          "n_positive_subjects": 61,
+          "prevalence_among_labelled": 0.0142
+        },
+        "n_ungraded_present": 15,
+        "n_mitral_prosthesis_ring_or_clip": 250
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 6101,
+          "pct_labelled": 93.3,
+          "n_positive": 931,
+          "n_positive_subjects": 603,
+          "prevalence_among_labelled": 0.1526
+        },
+        "severe": {
+          "n_labelled": 6101,
+          "pct_labelled": 93.3,
+          "n_positive": 156,
+          "n_positive_subjects": 99,
+          "prevalence_among_labelled": 0.0256
+        },
+        "n_ungraded_present": 13,
+        "pct_tr_velocity_recorded": 81.7
+      },
+      "all_three_labelled": {
+        "n": 5001,
+        "pct": 76.5,
+        "n_any_positive": 1319
+      }
+    },
+    "linked_and_ecg_within_24h": {
+      "n_studies": 1724,
+      "n_subjects": 1348,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 207,
+          "pct_labelled": 12.0,
+          "n_positive": 90,
+          "n_positive_subjects": 80,
+          "prevalence_among_labelled": 0.4348
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 207,
+          "pct_labelled": 12.0,
+          "n_positive": 52,
+          "n_positive_subjects": 48,
+          "prevalence_among_labelled": 0.2512
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 1268,
+          "pct_labelled": 73.5,
+          "n_positive": 100,
+          "n_positive_subjects": 89,
+          "prevalence_among_labelled": 0.0789
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 1724,
+          "pct_labelled": 100.0,
+          "n_positive": 90,
+          "n_positive_subjects": 80,
+          "prevalence_among_labelled": 0.0522
+        },
+        "pct_grade_recorded": 12.8,
+        "pct_av_peak_velocity_recorded": 84.9,
+        "pct_av_mean_gradient_recorded": 24.5,
+        "pct_av_area_recorded": 21.2,
+        "pct_any_of_three_measures_recorded": 85.0,
+        "n_ungraded_present": 13,
+        "n_aortic_prosthesis": 194
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1528,
+          "pct_labelled": 88.6,
+          "n_positive": 265,
+          "n_positive_subjects": 220,
+          "prevalence_among_labelled": 0.1734
+        },
+        "severe": {
+          "n_labelled": 1528,
+          "pct_labelled": 88.6,
+          "n_positive": 33,
+          "n_positive_subjects": 31,
+          "prevalence_among_labelled": 0.0216
+        },
+        "n_ungraded_present": 5,
+        "n_mitral_prosthesis_ring_or_clip": 66
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1571,
+          "pct_labelled": 91.1,
+          "n_positive": 289,
+          "n_positive_subjects": 236,
+          "prevalence_among_labelled": 0.184
+        },
+        "severe": {
+          "n_labelled": 1571,
+          "pct_labelled": 91.1,
+          "n_positive": 41,
+          "n_positive_subjects": 32,
+          "prevalence_among_labelled": 0.0261
+        },
+        "n_ungraded_present": 3,
+        "pct_tr_velocity_recorded": 80.6
+      },
+      "all_three_labelled": {
+        "n": 1148,
+        "pct": 66.6,
+        "n_any_positive": 360
+      }
+    },
+    "linked_and_ecg_within_24h_and_in_admission": {
+      "n_studies": 1240,
+      "n_subjects": 1018,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 138,
+          "pct_labelled": 11.1,
+          "n_positive": 52,
+          "n_positive_subjects": 45,
+          "prevalence_among_labelled": 0.3768
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 138,
+          "pct_labelled": 11.1,
+          "n_positive": 27,
+          "n_positive_subjects": 25,
+          "prevalence_among_labelled": 0.1957
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 920,
+          "pct_labelled": 74.2,
+          "n_positive": 58,
+          "n_positive_subjects": 51,
+          "prevalence_among_labelled": 0.063
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 1240,
+          "pct_labelled": 100.0,
+          "n_positive": 52,
+          "n_positive_subjects": 45,
+          "prevalence_among_labelled": 0.0419
+        },
+        "pct_grade_recorded": 11.9,
+        "pct_av_peak_velocity_recorded": 82.7,
+        "pct_av_mean_gradient_recorded": 20.6,
+        "pct_av_area_recorded": 17.7,
+        "pct_any_of_three_measures_recorded": 82.7,
+        "n_ungraded_present": 10,
+        "n_aortic_prosthesis": 105
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1086,
+          "pct_labelled": 87.6,
+          "n_positive": 190,
+          "n_positive_subjects": 166,
+          "prevalence_among_labelled": 0.175
+        },
+        "severe": {
+          "n_labelled": 1086,
+          "pct_labelled": 87.6,
+          "n_positive": 22,
+          "n_positive_subjects": 21,
+          "prevalence_among_labelled": 0.0203
+        },
+        "n_ungraded_present": 3,
+        "n_mitral_prosthesis_ring_or_clip": 42
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1118,
+          "pct_labelled": 90.2,
+          "n_positive": 215,
+          "n_positive_subjects": 180,
+          "prevalence_among_labelled": 0.1923
+        },
+        "severe": {
+          "n_labelled": 1118,
+          "pct_labelled": 90.2,
+          "n_positive": 34,
+          "n_positive_subjects": 26,
+          "prevalence_among_labelled": 0.0304
+        },
+        "n_ungraded_present": 3,
+        "pct_tr_velocity_recorded": 78.9
+      },
+      "all_three_labelled": {
+        "n": 823,
+        "pct": 66.4,
+        "n_any_positive": 248
+      }
+    },
+    "linked_and_ecg_within_48h": {
+      "n_studies": 2151,
+      "n_subjects": 1586,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 250,
+          "pct_labelled": 11.6,
+          "n_positive": 107,
+          "n_positive_subjects": 94,
+          "prevalence_among_labelled": 0.428
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 250,
+          "pct_labelled": 11.6,
+          "n_positive": 61,
+          "n_positive_subjects": 54,
+          "prevalence_among_labelled": 0.244
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 1596,
+          "pct_labelled": 74.2,
+          "n_positive": 118,
+          "n_positive_subjects": 104,
+          "prevalence_among_labelled": 0.0739
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 2151,
+          "pct_labelled": 100.0,
+          "n_positive": 107,
+          "n_positive_subjects": 94,
+          "prevalence_among_labelled": 0.0497
+        },
+        "pct_grade_recorded": 12.3,
+        "pct_av_peak_velocity_recorded": 84.9,
+        "pct_av_mean_gradient_recorded": 23.5,
+        "pct_av_area_recorded": 20.1,
+        "pct_any_of_three_measures_recorded": 85.0,
+        "n_ungraded_present": 14,
+        "n_aortic_prosthesis": 230
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1900,
+          "pct_labelled": 88.3,
+          "n_positive": 327,
+          "n_positive_subjects": 257,
+          "prevalence_among_labelled": 0.1721
+        },
+        "severe": {
+          "n_labelled": 1900,
+          "pct_labelled": 88.3,
+          "n_positive": 40,
+          "n_positive_subjects": 35,
+          "prevalence_among_labelled": 0.0211
+        },
+        "n_ungraded_present": 7,
+        "n_mitral_prosthesis_ring_or_clip": 86
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1955,
+          "pct_labelled": 90.9,
+          "n_positive": 358,
+          "n_positive_subjects": 276,
+          "prevalence_among_labelled": 0.1831
+        },
+        "severe": {
+          "n_labelled": 1955,
+          "pct_labelled": 90.9,
+          "n_positive": 48,
+          "n_positive_subjects": 37,
+          "prevalence_among_labelled": 0.0246
+        },
+        "n_ungraded_present": 3,
+        "pct_tr_velocity_recorded": 80.6
+      },
+      "all_three_labelled": {
+        "n": 1445,
+        "pct": 67.2,
+        "n_any_positive": 448
+      }
+    },
+    "linked_and_ecg_within_48h_and_in_admission": {
+      "n_studies": 1644,
+      "n_subjects": 1262,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 179,
+          "pct_labelled": 10.9,
+          "n_positive": 68,
+          "n_positive_subjects": 58,
+          "prevalence_among_labelled": 0.3799
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 179,
+          "pct_labelled": 10.9,
+          "n_positive": 35,
+          "n_positive_subjects": 30,
+          "prevalence_among_labelled": 0.1955
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 1227,
+          "pct_labelled": 74.6,
+          "n_positive": 75,
+          "n_positive_subjects": 65,
+          "prevalence_among_labelled": 0.0611
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 1644,
+          "pct_labelled": 100.0,
+          "n_positive": 68,
+          "n_positive_subjects": 58,
+          "prevalence_among_labelled": 0.0414
+        },
+        "pct_grade_recorded": 11.6,
+        "pct_av_peak_velocity_recorded": 83.0,
+        "pct_av_mean_gradient_recorded": 20.3,
+        "pct_av_area_recorded": 17.3,
+        "pct_any_of_three_measures_recorded": 83.1,
+        "n_ungraded_present": 11,
+        "n_aortic_prosthesis": 139
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1436,
+          "pct_labelled": 87.3,
+          "n_positive": 251,
+          "n_positive_subjects": 209,
+          "prevalence_among_labelled": 0.1748
+        },
+        "severe": {
+          "n_labelled": 1436,
+          "pct_labelled": 87.3,
+          "n_positive": 29,
+          "n_positive_subjects": 26,
+          "prevalence_among_labelled": 0.0202
+        },
+        "n_ungraded_present": 5,
+        "n_mitral_prosthesis_ring_or_clip": 61
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1481,
+          "pct_labelled": 90.1,
+          "n_positive": 283,
+          "n_positive_subjects": 225,
+          "prevalence_among_labelled": 0.1911
+        },
+        "severe": {
+          "n_labelled": 1481,
+          "pct_labelled": 90.1,
+          "n_positive": 41,
+          "n_positive_subjects": 31,
+          "prevalence_among_labelled": 0.0277
+        },
+        "n_ungraded_present": 3,
+        "pct_tr_velocity_recorded": 79.1
+      },
+      "all_three_labelled": {
+        "n": 1101,
+        "pct": 67.0,
+        "n_any_positive": 334
+      }
+    },
+    "linked_and_ecg_within_7d": {
+      "n_studies": 2630,
+      "n_subjects": 1875,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 310,
+          "pct_labelled": 11.8,
+          "n_positive": 126,
+          "n_positive_subjects": 109,
+          "prevalence_among_labelled": 0.4065
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 310,
+          "pct_labelled": 11.8,
+          "n_positive": 70,
+          "n_positive_subjects": 62,
+          "prevalence_among_labelled": 0.2258
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 1974,
+          "pct_labelled": 75.1,
+          "n_positive": 138,
+          "n_positive_subjects": 120,
+          "prevalence_among_labelled": 0.0699
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 2630,
+          "pct_labelled": 100.0,
+          "n_positive": 126,
+          "n_positive_subjects": 109,
+          "prevalence_among_labelled": 0.0479
+        },
+        "pct_grade_recorded": 12.4,
+        "pct_av_peak_velocity_recorded": 84.9,
+        "pct_av_mean_gradient_recorded": 22.8,
+        "pct_av_area_recorded": 19.3,
+        "pct_any_of_three_measures_recorded": 84.9,
+        "n_ungraded_present": 15,
+        "n_aortic_prosthesis": 259
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 2336,
+          "pct_labelled": 88.8,
+          "n_positive": 382,
+          "n_positive_subjects": 289,
+          "prevalence_among_labelled": 0.1635
+        },
+        "severe": {
+          "n_labelled": 2336,
+          "pct_labelled": 88.8,
+          "n_positive": 46,
+          "n_positive_subjects": 39,
+          "prevalence_among_labelled": 0.0197
+        },
+        "n_ungraded_present": 8,
+        "n_mitral_prosthesis_ring_or_clip": 97
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 2385,
+          "pct_labelled": 90.7,
+          "n_positive": 435,
+          "n_positive_subjects": 322,
+          "prevalence_among_labelled": 0.1824
+        },
+        "severe": {
+          "n_labelled": 2385,
+          "pct_labelled": 90.7,
+          "n_positive": 62,
+          "n_positive_subjects": 45,
+          "prevalence_among_labelled": 0.026
+        },
+        "n_ungraded_present": 5,
+        "pct_tr_velocity_recorded": 80.6
+      },
+      "all_three_labelled": {
+        "n": 1784,
+        "pct": 67.8,
+        "n_any_positive": 532
+      }
+    },
+    "linked_and_ecg_within_7d_and_in_admission": {
+      "n_studies": 1990,
+      "n_subjects": 1467,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 221,
+          "pct_labelled": 11.1,
+          "n_positive": 79,
+          "n_positive_subjects": 66,
+          "prevalence_among_labelled": 0.3575
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 221,
+          "pct_labelled": 11.1,
+          "n_positive": 40,
+          "n_positive_subjects": 34,
+          "prevalence_among_labelled": 0.181
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 1491,
+          "pct_labelled": 74.9,
+          "n_positive": 86,
+          "n_positive_subjects": 73,
+          "prevalence_among_labelled": 0.0577
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 1990,
+          "pct_labelled": 100.0,
+          "n_positive": 79,
+          "n_positive_subjects": 66,
+          "prevalence_among_labelled": 0.0397
+        },
+        "pct_grade_recorded": 11.7,
+        "pct_av_peak_velocity_recorded": 82.9,
+        "pct_av_mean_gradient_recorded": 20.1,
+        "pct_av_area_recorded": 16.9,
+        "pct_any_of_three_measures_recorded": 83.0,
+        "n_ungraded_present": 12,
+        "n_aortic_prosthesis": 162
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1746,
+          "pct_labelled": 87.7,
+          "n_positive": 285,
+          "n_positive_subjects": 225,
+          "prevalence_among_labelled": 0.1632
+        },
+        "severe": {
+          "n_labelled": 1746,
+          "pct_labelled": 87.7,
+          "n_positive": 34,
+          "n_positive_subjects": 29,
+          "prevalence_among_labelled": 0.0195
+        },
+        "n_ungraded_present": 6,
+        "n_mitral_prosthesis_ring_or_clip": 70
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1781,
+          "pct_labelled": 89.5,
+          "n_positive": 340,
+          "n_positive_subjects": 259,
+          "prevalence_among_labelled": 0.1909
+        },
+        "severe": {
+          "n_labelled": 1781,
+          "pct_labelled": 89.5,
+          "n_positive": 54,
+          "n_positive_subjects": 40,
+          "prevalence_among_labelled": 0.0303
+        },
+        "n_ungraded_present": 5,
+        "pct_tr_velocity_recorded": 79.0
+      },
+      "all_three_labelled": {
+        "n": 1331,
+        "pct": 66.9,
+        "n_any_positive": 384
+      }
+    },
+    "linked_and_ecg_within_30d": {
+      "n_studies": 3128,
+      "n_subjects": 2186,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 372,
+          "pct_labelled": 11.9,
+          "n_positive": 157,
+          "n_positive_subjects": 132,
+          "prevalence_among_labelled": 0.422
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 372,
+          "pct_labelled": 11.9,
+          "n_positive": 84,
+          "n_positive_subjects": 74,
+          "prevalence_among_labelled": 0.2258
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 2392,
+          "pct_labelled": 76.5,
+          "n_positive": 170,
+          "n_positive_subjects": 143,
+          "prevalence_among_labelled": 0.0711
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 3128,
+          "pct_labelled": 100.0,
+          "n_positive": 157,
+          "n_positive_subjects": 132,
+          "prevalence_among_labelled": 0.0502
+        },
+        "pct_grade_recorded": 12.4,
+        "pct_av_peak_velocity_recorded": 85.8,
+        "pct_av_mean_gradient_recorded": 22.6,
+        "pct_av_area_recorded": 19.2,
+        "pct_any_of_three_measures_recorded": 85.9,
+        "n_ungraded_present": 16,
+        "n_aortic_prosthesis": 293
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 2797,
+          "pct_labelled": 89.4,
+          "n_positive": 433,
+          "n_positive_subjects": 322,
+          "prevalence_among_labelled": 0.1548
+        },
+        "severe": {
+          "n_labelled": 2797,
+          "pct_labelled": 89.4,
+          "n_positive": 49,
+          "n_positive_subjects": 42,
+          "prevalence_among_labelled": 0.0175
+        },
+        "n_ungraded_present": 11,
+        "n_mitral_prosthesis_ring_or_clip": 122
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 2857,
+          "pct_labelled": 91.3,
+          "n_positive": 495,
+          "n_positive_subjects": 363,
+          "prevalence_among_labelled": 0.1733
+        },
+        "severe": {
+          "n_labelled": 2857,
+          "pct_labelled": 91.3,
+          "n_positive": 69,
+          "n_positive_subjects": 49,
+          "prevalence_among_labelled": 0.0242
+        },
+        "n_ungraded_present": 6,
+        "pct_tr_velocity_recorded": 80.8
+      },
+      "all_three_labelled": {
+        "n": 2172,
+        "pct": 69.4,
+        "n_any_positive": 631
+      }
+    },
+    "linked_and_ecg_within_30d_and_in_admission": {
+      "n_studies": 2071,
+      "n_subjects": 1501,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 229,
+          "pct_labelled": 11.1,
+          "n_positive": 81,
+          "n_positive_subjects": 67,
+          "prevalence_among_labelled": 0.3537
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 229,
+          "pct_labelled": 11.1,
+          "n_positive": 40,
+          "n_positive_subjects": 34,
+          "prevalence_among_labelled": 0.1747
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 1539,
+          "pct_labelled": 74.3,
+          "n_positive": 88,
+          "n_positive_subjects": 74,
+          "prevalence_among_labelled": 0.0572
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 2071,
+          "pct_labelled": 100.0,
+          "n_positive": 81,
+          "n_positive_subjects": 67,
+          "prevalence_among_labelled": 0.0391
+        },
+        "pct_grade_recorded": 11.7,
+        "pct_av_peak_velocity_recorded": 82.4,
+        "pct_av_mean_gradient_recorded": 20.1,
+        "pct_av_area_recorded": 16.8,
+        "pct_any_of_three_measures_recorded": 82.5,
+        "n_ungraded_present": 13,
+        "n_aortic_prosthesis": 171
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1815,
+          "pct_labelled": 87.6,
+          "n_positive": 295,
+          "n_positive_subjects": 230,
+          "prevalence_among_labelled": 0.1625
+        },
+        "severe": {
+          "n_labelled": 1815,
+          "pct_labelled": 87.6,
+          "n_positive": 34,
+          "n_positive_subjects": 29,
+          "prevalence_among_labelled": 0.0187
+        },
+        "n_ungraded_present": 9,
+        "n_mitral_prosthesis_ring_or_clip": 76
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1851,
+          "pct_labelled": 89.4,
+          "n_positive": 352,
+          "n_positive_subjects": 265,
+          "prevalence_among_labelled": 0.1902
+        },
+        "severe": {
+          "n_labelled": 1851,
+          "pct_labelled": 89.4,
+          "n_positive": 55,
+          "n_positive_subjects": 40,
+          "prevalence_among_labelled": 0.0297
+        },
+        "n_ungraded_present": 5,
+        "pct_tr_velocity_recorded": 78.6
+      },
+      "all_three_labelled": {
+        "n": 1375,
+        "pct": 66.4,
+        "n_any_positive": 393
+      }
+    },
+    "linked_and_ecg_within_90d": {
+      "n_studies": 3574,
+      "n_subjects": 2434,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 424,
+          "pct_labelled": 11.9,
+          "n_positive": 183,
+          "n_positive_subjects": 151,
+          "prevalence_among_labelled": 0.4316
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 424,
+          "pct_labelled": 11.9,
+          "n_positive": 90,
+          "n_positive_subjects": 79,
+          "prevalence_among_labelled": 0.2123
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 2777,
+          "pct_labelled": 77.7,
+          "n_positive": 196,
+          "n_positive_subjects": 162,
+          "prevalence_among_labelled": 0.0706
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 3574,
+          "pct_labelled": 100.0,
+          "n_positive": 183,
+          "n_positive_subjects": 151,
+          "prevalence_among_labelled": 0.0512
+        },
+        "pct_grade_recorded": 12.3,
+        "pct_av_peak_velocity_recorded": 86.8,
+        "pct_av_mean_gradient_recorded": 22.3,
+        "pct_av_area_recorded": 19.0,
+        "pct_any_of_three_measures_recorded": 86.9,
+        "n_ungraded_present": 17,
+        "n_aortic_prosthesis": 328
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 3217,
+          "pct_labelled": 90.0,
+          "n_positive": 485,
+          "n_positive_subjects": 346,
+          "prevalence_among_labelled": 0.1508
+        },
+        "severe": {
+          "n_labelled": 3217,
+          "pct_labelled": 90.0,
+          "n_positive": 50,
+          "n_positive_subjects": 43,
+          "prevalence_among_labelled": 0.0155
+        },
+        "n_ungraded_present": 11,
+        "n_mitral_prosthesis_ring_or_clip": 138
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 3282,
+          "pct_labelled": 91.8,
+          "n_positive": 550,
+          "n_positive_subjects": 394,
+          "prevalence_among_labelled": 0.1676
+        },
+        "severe": {
+          "n_labelled": 3282,
+          "pct_labelled": 91.8,
+          "n_positive": 77,
+          "n_positive_subjects": 54,
+          "prevalence_among_labelled": 0.0235
+        },
+        "n_ungraded_present": 9,
+        "pct_tr_velocity_recorded": 81.4
+      },
+      "all_three_labelled": {
+        "n": 2539,
+        "pct": 71.0,
+        "n_any_positive": 716
+      }
+    },
+    "linked_and_ecg_within_90d_and_in_admission": {
+      "n_studies": 2132,
+      "n_subjects": 1529,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 236,
+          "pct_labelled": 11.1,
+          "n_positive": 84,
+          "n_positive_subjects": 70,
+          "prevalence_among_labelled": 0.3559
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 236,
+          "pct_labelled": 11.1,
+          "n_positive": 41,
+          "n_positive_subjects": 35,
+          "prevalence_among_labelled": 0.1737
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 1582,
+          "pct_labelled": 74.2,
+          "n_positive": 91,
+          "n_positive_subjects": 77,
+          "prevalence_among_labelled": 0.0575
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 2132,
+          "pct_labelled": 100.0,
+          "n_positive": 84,
+          "n_positive_subjects": 70,
+          "prevalence_among_labelled": 0.0394
+        },
+        "pct_grade_recorded": 11.7,
+        "pct_av_peak_velocity_recorded": 82.5,
+        "pct_av_mean_gradient_recorded": 20.2,
+        "pct_av_area_recorded": 16.8,
+        "pct_any_of_three_measures_recorded": 82.6,
+        "n_ungraded_present": 13,
+        "n_aortic_prosthesis": 180
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1868,
+          "pct_labelled": 87.6,
+          "n_positive": 308,
+          "n_positive_subjects": 237,
+          "prevalence_among_labelled": 0.1649
+        },
+        "severe": {
+          "n_labelled": 1868,
+          "pct_labelled": 87.6,
+          "n_positive": 35,
+          "n_positive_subjects": 30,
+          "prevalence_among_labelled": 0.0187
+        },
+        "n_ungraded_present": 9,
+        "n_mitral_prosthesis_ring_or_clip": 79
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1903,
+          "pct_labelled": 89.3,
+          "n_positive": 365,
+          "n_positive_subjects": 271,
+          "prevalence_among_labelled": 0.1918
+        },
+        "severe": {
+          "n_labelled": 1903,
+          "pct_labelled": 89.3,
+          "n_positive": 57,
+          "n_positive_subjects": 41,
+          "prevalence_among_labelled": 0.03
+        },
+        "n_ungraded_present": 8,
+        "pct_tr_velocity_recorded": 78.7
+      },
+      "all_three_labelled": {
+        "n": 1415,
+        "pct": 66.4,
+        "n_any_positive": 409
+      }
+    }
+  },
+  "coverage_primed_ai_paired_cohort_live_rebuild": {
+    "window_24h": {
+      "n_rows": 1180,
+      "n_subjects": 989,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 135,
+          "pct_labelled": 11.4,
+          "n_positive": 51,
+          "n_positive_subjects": 44,
+          "prevalence_among_labelled": 0.3778
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 135,
+          "pct_labelled": 11.4,
+          "n_positive": 26,
+          "n_positive_subjects": 24,
+          "prevalence_among_labelled": 0.1926
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 900,
+          "pct_labelled": 76.3,
+          "n_positive": 57,
+          "n_positive_subjects": 50,
+          "prevalence_among_labelled": 0.0633
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 1180,
+          "pct_labelled": 100.0,
+          "n_positive": 51,
+          "n_positive_subjects": 44,
+          "prevalence_among_labelled": 0.0432
+        },
+        "pct_grade_recorded": 12.3,
+        "pct_av_peak_velocity_recorded": 84.9,
+        "pct_av_mean_gradient_recorded": 21.1,
+        "pct_av_area_recorded": 18.2,
+        "pct_any_of_three_measures_recorded": 85.0,
+        "n_ungraded_present": 10,
+        "n_aortic_prosthesis": 100
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1060,
+          "pct_labelled": 89.8,
+          "n_positive": 184,
+          "n_positive_subjects": 162,
+          "prevalence_among_labelled": 0.1736
+        },
+        "severe": {
+          "n_labelled": 1060,
+          "pct_labelled": 89.8,
+          "n_positive": 20,
+          "n_positive_subjects": 19,
+          "prevalence_among_labelled": 0.0189
+        },
+        "n_ungraded_present": 3,
+        "n_mitral_prosthesis_ring_or_clip": 40
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1090,
+          "pct_labelled": 92.4,
+          "n_positive": 208,
+          "n_positive_subjects": 176,
+          "prevalence_among_labelled": 0.1908
+        },
+        "severe": {
+          "n_labelled": 1090,
+          "pct_labelled": 92.4,
+          "n_positive": 33,
+          "n_positive_subjects": 26,
+          "prevalence_among_labelled": 0.0303
+        },
+        "n_ungraded_present": 3,
+        "pct_tr_velocity_recorded": 80.6
+      },
+      "all_three_labelled": {
+        "n": 807,
+        "pct": 68.4,
+        "n_any_positive": 244
+      }
+    },
+    "window_48h": {
+      "n_rows": 1560,
+      "n_subjects": 1228,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 174,
+          "pct_labelled": 11.2,
+          "n_positive": 66,
+          "n_positive_subjects": 56,
+          "prevalence_among_labelled": 0.3793
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 174,
+          "pct_labelled": 11.2,
+          "n_positive": 34,
+          "n_positive_subjects": 29,
+          "prevalence_among_labelled": 0.1954
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 1198,
+          "pct_labelled": 76.8,
+          "n_positive": 73,
+          "n_positive_subjects": 63,
+          "prevalence_among_labelled": 0.0609
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 1560,
+          "pct_labelled": 100.0,
+          "n_positive": 66,
+          "n_positive_subjects": 56,
+          "prevalence_among_labelled": 0.0423
+        },
+        "pct_grade_recorded": 11.9,
+        "pct_av_peak_velocity_recorded": 85.3,
+        "pct_av_mean_gradient_recorded": 20.6,
+        "pct_av_area_recorded": 17.6,
+        "pct_any_of_three_measures_recorded": 85.4,
+        "n_ungraded_present": 11,
+        "n_aortic_prosthesis": 132
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1398,
+          "pct_labelled": 89.6,
+          "n_positive": 242,
+          "n_positive_subjects": 205,
+          "prevalence_among_labelled": 0.1731
+        },
+        "severe": {
+          "n_labelled": 1398,
+          "pct_labelled": 89.6,
+          "n_positive": 27,
+          "n_positive_subjects": 24,
+          "prevalence_among_labelled": 0.0193
+        },
+        "n_ungraded_present": 5,
+        "n_mitral_prosthesis_ring_or_clip": 57
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1439,
+          "pct_labelled": 92.2,
+          "n_positive": 272,
+          "n_positive_subjects": 219,
+          "prevalence_among_labelled": 0.189
+        },
+        "severe": {
+          "n_labelled": 1439,
+          "pct_labelled": 92.2,
+          "n_positive": 40,
+          "n_positive_subjects": 31,
+          "prevalence_among_labelled": 0.0278
+        },
+        "n_ungraded_present": 3,
+        "pct_tr_velocity_recorded": 80.8
+      },
+      "all_three_labelled": {
+        "n": 1076,
+        "pct": 69.0,
+        "n_any_positive": 328
+      }
+    },
+    "same_admission": {
+      "n_rows": 1492,
+      "n_subjects": 1128,
+      "aortic_stenosis": {
+        "grade_field_only_mod_or_greater": {
+          "n_labelled": 169,
+          "pct_labelled": 11.3,
+          "n_positive": 56,
+          "n_positive_subjects": 50,
+          "prevalence_among_labelled": 0.3314
+        },
+        "grade_field_only_severe": {
+          "n_labelled": 169,
+          "pct_labelled": 11.3,
+          "n_positive": 26,
+          "n_positive_subjects": 23,
+          "prevalence_among_labelled": 0.1538
+        },
+        "grade_then_doppler_rule_mod_or_greater": {
+          "n_labelled": 1121,
+          "pct_labelled": 75.1,
+          "n_positive": 63,
+          "n_positive_subjects": 57,
+          "prevalence_among_labelled": 0.0562
+        },
+        "blank_read_as_negative_mod_or_greater": {
+          "n_labelled": 1492,
+          "pct_labelled": 100.0,
+          "n_positive": 56,
+          "n_positive_subjects": 50,
+          "prevalence_among_labelled": 0.0375
+        },
+        "pct_grade_recorded": 12.1,
+        "pct_av_peak_velocity_recorded": 84.1,
+        "pct_av_mean_gradient_recorded": 21.2,
+        "pct_av_area_recorded": 17.2,
+        "pct_any_of_three_measures_recorded": 84.1,
+        "n_ungraded_present": 12,
+        "n_aortic_prosthesis": 134
+      },
+      "mitral_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1331,
+          "pct_labelled": 89.2,
+          "n_positive": 229,
+          "n_positive_subjects": 185,
+          "prevalence_among_labelled": 0.1721
+        },
+        "severe": {
+          "n_labelled": 1331,
+          "pct_labelled": 89.2,
+          "n_positive": 29,
+          "n_positive_subjects": 25,
+          "prevalence_among_labelled": 0.0218
+        },
+        "n_ungraded_present": 5,
+        "n_mitral_prosthesis_ring_or_clip": 54
+      },
+      "tricuspid_regurgitation": {
+        "mod_or_greater": {
+          "n_labelled": 1353,
+          "pct_labelled": 90.7,
+          "n_positive": 261,
+          "n_positive_subjects": 200,
+          "prevalence_among_labelled": 0.1929
+        },
+        "severe": {
+          "n_labelled": 1353,
+          "pct_labelled": 90.7,
+          "n_positive": 42,
+          "n_positive_subjects": 31,
+          "prevalence_among_labelled": 0.031
+        },
+        "n_ungraded_present": 5,
+        "pct_tr_velocity_recorded": 79.4
+      },
+      "all_three_labelled": {
+        "n": 994,
+        "pct": 66.6,
+        "n_any_positive": 304
+      }
+    }
+  },
+  "notes": [
+    "Aggregate counts only; no subject, study or measurement identifiers.",
+    "Structured-universe windows use the gap between measurement_datetime and the nearest ECG of the same patient; video-universe windows use study_datetime, as build_cohort.py does.",
+    "Video-universe windows beyond the paired cohort do not require a point LVEF.",
+    "Video studies that share a measurement_id each carry that study's labels, so those labels are counted once per video study.",
+    "min and max in the field inventory are single-study values; every other number is a count, a share or a quantile.",
+    "The aortic stenosis Doppler rule mostly adds negatives, and most of them rest on peak velocity alone, which misses low-flow low-gradient stenosis.",
+    "The live +/-24 h rebuild returns 1,180 rows; the corrected local manifest has 1,184 (D07 release drift)."
+  ]
+}
