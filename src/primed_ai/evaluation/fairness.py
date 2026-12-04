@@ -55,13 +55,14 @@ def load_model(
     ecg_dim: int | None = None,
 ):
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    model = cross_attn.CrossAttnFusedProbe(embed_dim, echo_dim=echo_dim, ecg_dim=ecg_dim).to(device)
     ckpt = Path(checkpoint)
     if not ckpt.is_file():
         raise FileNotFoundError(f"Checkpoint not found: {ckpt}")
     try:
         state = torch.load(ckpt, map_location=device)
-        model.load_state_dict(state)
+        model = cross_attn.CrossAttnFusedProbe.from_state_dict(
+            state, embed_dim, echo_dim=echo_dim, ecg_dim=ecg_dim
+        ).to(device)
     except Exception as e:
         raise RuntimeError(f"Failed to load checkpoint {ckpt}: {e}") from e
     model.eval()

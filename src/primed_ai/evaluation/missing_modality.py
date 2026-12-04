@@ -141,14 +141,16 @@ def run(
     val_loader = fused_probe_loader(parts["val"], embed_dim=echo_dim, batch_size=batch_size)
     test_loader = fused_probe_loader(parts["test"], embed_dim=echo_dim, batch_size=batch_size)
 
-    model = CrossAttnFusedProbe(
+    # from_state_dict reads null tokens off the checkpoint, so an M13 dropout-trained model
+    # is scored with its learned tokens in the masked conditions and an M09 one with zeros.
+    state = torch.load(checkpoint, map_location=device)
+    model = CrossAttnFusedProbe.from_state_dict(
+        state,
         embed_dim=embed_dim,
         hidden=hidden,
         echo_dim=echo_dim,
         ecg_dim=ecg_dim,
     ).to(device)
-    state = torch.load(checkpoint, map_location=device)
-    model.load_state_dict(state)
 
     # Val predictions ride along so E09 can fit its Platt scaler on val without rescoring.
     val_predictions = predict_missing_modality(model, val_loader, device)
@@ -186,6 +188,7 @@ def run(
             "batch_size": batch_size,
             "n_bootstrap": n_bootstrap,
             "device": device,
+            "null_tokens": model.null_tokens,
         },
         "n": {"val": len(parts["val"]), "test": len(parts["test"])},
         "n_test_patients": int(pd.unique(test_groups).size),
@@ -210,7 +213,12 @@ def run(
             for condition, metrics in test_metrics.items()
             if condition in MISSING_MODALITY_CONDITIONS
         ],
-        "notes": "Dropped conditions mask one branch at inference only; no unimodal retraining.",
+        "notes": "Dropped conditions mask one branch at inference only; no unimodal retraining."
+        + (
+            " The masked branch is replaced by the checkpoint's learned null token (M13)."
+            if model.null_tokens
+            else ""
+        ),
     }
     save_results(Path(output_path), payload)
     return payload
