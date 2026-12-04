@@ -117,7 +117,7 @@ def test_dataset_refuses_rows_missing_an_embedding(dummy_valvular_df):
     assert len(ValvularMultimodalDataset(dummy_valvular_df, split="test")) == 4
 
 
-def test_clip_level_echo_embeddings_are_mean_pooled(dummy_valvular_df, tmp_path):
+def test_clip_level_echo_embeddings_are_padded_with_a_mask(dummy_valvular_df, tmp_path):
     rng = np.random.default_rng(0)
     clips = [rng.normal(0, 1, (1 + i % 3, 1024)).astype(np.float32) for i in range(20)]
     dummy_valvular_df["echo_embedding"] = [c.tolist() for c in clips]
@@ -126,9 +126,12 @@ def test_clip_level_echo_embeddings_are_mean_pooled(dummy_valvular_df, tmp_path)
 
     loaders = create_valvular_dataloaders(path, batch_size=4)
 
+    # test rows are 16..19, with 2, 3, 1 and 2 clips: padded to 3, padding marked True
     batch = next(iter(loaders["test"]))
-    assert batch.echo_emb.shape == (4, 1024)
-    np.testing.assert_allclose(batch.echo_emb[0].numpy(), clips[16].mean(axis=0), rtol=1e-5)
+    assert batch.echo_emb.shape == (4, 3, 1024)
+    assert batch.echo_mask.sum(dim=1).tolist() == [1, 0, 2, 1]
+    np.testing.assert_allclose(batch.echo_emb[0, :2].numpy(), clips[16], rtol=1e-5)
+    assert not batch.echo_emb[0, 2].any()
 
 
 def _write_manifest_inputs(df, tmp_path):

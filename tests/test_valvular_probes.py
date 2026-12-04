@@ -63,7 +63,7 @@ def test_multitarget_valvular_classifier_fit_and_predict():
     }
 
     clf = MultiTargetValvularClassifier(cv=2, seed=42)
-    clf.fit(X, y_dict)
+    clf.fit(X, y_dict, groups=np.arange(n))
 
     probs = clf.predict_proba(X)
     assert "as_moderate_or_severe" in probs

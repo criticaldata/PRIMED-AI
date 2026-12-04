@@ -4,8 +4,10 @@ Features:
   - Multi-task training for Aortic Stenosis (AS), Mitral Regurgitation (MR), and Tricuspid Regurgitation (TR).
   - Missing-modality evaluation (Full vs. Drop-Echo vs. Drop-ECG).
   - Modality-Failure Analysis (MFA): Loud vs. Silent failure profiling on missed critical cases.
-  - Stratified demographic fairness audit across Sex, Age Bands, and Race.
-  - Generates publication figures and summary tables.
+  - Writes metrics.json and a summary table.
+
+Not done here: the demographic fairness audit and figures. For the linear probes
+scripts/train_valvular_probes.py writes fairness_audit.json.
 
 Usage:
   python scripts/train_valvular_neural_probes.py --model cross_attn --epochs 25
@@ -22,14 +24,21 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
-from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
+from sklearn.metrics import brier_score_loss
 
-from primed_ai.data.valvular_dataset import create_valvular_dataloaders
+from primed_ai.data.valvular_dataset import ValvularBatch, create_valvular_dataloaders
 from primed_ai.probes.neural_valvular import ConcatMLPValvularProbe, CrossAttentionValvularProbe
-from primed_ai.probes.valvular import bootstrap_ci
+from primed_ai.probes.valvular import auprc_safe, auroc_safe, bootstrap_ci
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger("train_valvular_neural_probes")
+
+# How this script simulates a missing modality, written to metrics.json next to the linear
+# script's "standardized space" entry so the two can be told apart from the results file.
+NEURAL_MASKING = {
+    "concat_mlp": "zeros in place of the pooled embedding (probe mask_echo / mask_ecg)",
+    "cross_attn": "zeros in place of the projected tokens (probe mask_echo / mask_ecg)",
+}
 
 TARGET_KEYS = [
     ("as_logits", "as_moderate_or_severe", "Aortic Stenosis (Mod/Sev)"),
@@ -38,11 +47,29 @@ TARGET_KEYS = [
 ]
 
 
-def auroc_safe(y_true: np.ndarray, y_score: np.ndarray) -> float:
-    y_true = np.asarray(y_true, dtype=bool)
-    if y_true.any() and (~y_true).any():
-        return float(roc_auc_score(y_true, y_score))
-    return float("nan")
+def model_inputs(batch: ValvularBatch, device: torch.device) -> tuple:
+    """(echo, ecg, echo_mask) on ``device``.
+
+    The dataset refuses a row without an embedding, so every row here has both. A missing
+    modality is simulated on top of that, with the model's ``mask_echo`` / ``mask_ecg``.
+    """
+    echo_mask = None if batch.echo_mask is None else batch.echo_mask.to(device)
+    return batch.echo_emb.to(device), batch.ecg_emb.to(device), echo_mask
+
+
+def selection_score(metrics: dict) -> float:
+    """Mean validation AUROC over the targets where it is defined.
+
+    np.mean returns NaN as soon as one target is single-class in validation; NaN never
+    beats the best score, so no checkpoint was written and the run died on torch.load.
+    """
+    aurocs = np.array([metrics[t]["auroc"] for _, t, _ in TARGET_KEYS], dtype=float)
+    if np.isnan(aurocs).all():
+        raise SystemExit(
+            "no validation target has both classes among its labelled rows; "
+            "there is nothing to select a checkpoint on"
+        )
+    return float(np.nanmean(aurocs))
 
 
 def compute_multitask_loss(
@@ -52,18 +79,28 @@ def compute_multitask_loss(
     bce_loss_fn: nn.BCEWithLogitsLoss,
     ce_loss_fn: nn.CrossEntropyLoss,
     grade_weight: float = 0.3,
+    label_known: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    # Binary gate losses
-    as_loss = bce_loss_fn(outputs["as_logits"], labels[:, 0])
-    mr_loss = bce_loss_fn(outputs["mr_logits"], labels[:, 1])
-    tr_loss = bce_loss_fn(outputs["tr_logits"], labels[:, 2])
-    total_gate_loss = as_loss + mr_loss + tr_loss
+    known_all = torch.ones_like(labels, dtype=torch.bool) if label_known is None else label_known
 
-    # Ordinal grade losses (masked where grade == -1)
+    # Binary gate losses, over the rows that have a label for that gate. Each target's loss
+    # is a mean over its own labelled rows, so a target with two labelled rows in a batch
+    # weighs as much as one with sixty-four.
+    total_gate_loss = outputs["as_logits"].sum() * 0.0
+    for i, (logit_key, _, _) in enumerate(TARGET_KEYS):
+        known = known_all[:, i]
+        if known.any():
+            total_gate_loss = total_gate_loss + bce_loss_fn(
+                outputs[logit_key][known], labels[known, i]
+            )
+
+    # Ordinal grade losses, over the rows that have a grade (-1 = none) and a label for that
+    # valve. A grade on a study with no label would train the grade head on a row the gate
+    # head is told to ignore; with the note-based grades a 0 can mean "not mentioned".
     grade_losses = []
     for i, grade_key in enumerate(["as_grade_logits", "mr_grade_logits", "tr_grade_logits"]):
         target_g = grades[:, i].long()
-        valid_mask = target_g >= 0
+        valid_mask = (target_g >= 0) & known_all[:, i]
         if valid_mask.any():
             grade_losses.append(ce_loss_fn(outputs[grade_key][valid_mask], target_g[valid_mask]))
 
@@ -79,79 +116,84 @@ def evaluate_model_on_split(
     loader: torch.utils.data.DataLoader,
     device: torch.device,
     mask_modality: str | None = None,
+    n_bootstrap: int = 0,
+    seed: int = 42,
 ) -> dict:
+    """Score one split. ``n_bootstrap=0`` skips the interval, as epoch selection needs none."""
     model.eval()
     mask_echo = mask_modality == "echo"
     mask_ecg = mask_modality == "ecg"
 
-    all_as_probs, all_mr_probs, all_tr_probs = [], [], []
-    all_labels, all_demographics = [], {"sex": [], "age": [], "race": []}
+    all_probs = {logit_key: [] for logit_key, _, _ in TARGET_KEYS}
+    all_labels, all_known, all_subjects = [], [], []
 
     for batch in loader:
-        echo = batch.echo_emb.to(device)
-        ecg = batch.ecg_emb.to(device)
+        echo, ecg, echo_mask = model_inputs(batch, device)
+        out = model(echo, ecg, mask_echo=mask_echo, mask_ecg=mask_ecg, echo_mask=echo_mask)
 
-        out = model(echo, ecg, mask_echo=mask_echo, mask_ecg=mask_ecg)
-
-        as_p = torch.sigmoid(out["as_logits"]).cpu().numpy()
-        mr_p = torch.sigmoid(out["mr_logits"]).cpu().numpy()
-        tr_p = torch.sigmoid(out["tr_logits"]).cpu().numpy()
-
-        all_as_probs.append(as_p)
-        all_mr_probs.append(mr_p)
-        all_tr_probs.append(tr_p)
+        for logit_key in all_probs:
+            all_probs[logit_key].append(torch.sigmoid(out[logit_key]).cpu().numpy())
         all_labels.append(batch.labels.numpy())
+        all_known.append(batch.label_known.numpy())
+        all_subjects.append(batch.subject_id.numpy())
 
-        for k in all_demographics:
-            all_demographics[k].extend(batch.demographics[k])
-
-    as_prob = np.concatenate(all_as_probs)
-    mr_prob = np.concatenate(all_mr_probs)
-    tr_prob = np.concatenate(all_tr_probs)
     labels = np.concatenate(all_labels)
-
+    label_known = np.concatenate(all_known)
+    subject_ids = np.concatenate(all_subjects)
     probs_dict = {
-        "as_moderate_or_severe": as_prob,
-        "mr_moderate_or_severe": mr_prob,
-        "tr_moderate_or_severe": tr_prob,
+        target_name: np.concatenate(all_probs[logit_key])
+        for logit_key, target_name, _ in TARGET_KEYS
     }
 
     metrics = {}
     for i, (_, target_name, display_name) in enumerate(TARGET_KEYS):
-        y = labels[:, i].astype(bool)
-        p = probs_dict[target_name]
-        auc = auroc_safe(y, p)
-        ci = bootstrap_ci(y, p, auroc_safe, n_bootstrap=1000, seed=42)
-        prc = float(average_precision_score(y, p)) if (y.any() and (~y).any()) else float("nan")
-        brier = float(brier_score_loss(y, p))
+        known = label_known[:, i]
+        y = labels[known, i].astype(bool)
+        p = probs_dict[target_name][known]
 
         metrics[target_name] = {
             "display_name": display_name,
-            "auroc": round(auc, 4),
-            "auroc_ci95": ci,
-            "auprc": round(prc, 4),
-            "brier_score": round(brier, 4),
-            "prevalence": round(float(y.mean()), 4),
+            "n": int(known.sum()),
+            "n_missing_label": int((~known).sum()),
+            "auroc": round(auroc_safe(y, p), 4),
+            "auprc": round(auprc_safe(y, p), 4),
+            "brier_score": round(float(brier_score_loss(y, p)), 4) if len(y) else float("nan"),
+            "prevalence": round(float(y.mean()), 4) if len(y) else float("nan"),
         }
+        if n_bootstrap > 0:
+            # patients, not studies, are resampled: a patient's studies are not independent
+            boot = bootstrap_ci(
+                y, p, auroc_safe, n_bootstrap=n_bootstrap, seed=seed, groups=subject_ids[known]
+            )
+            metrics[target_name].update(
+                auroc_ci95=boot["ci95"],
+                n_bootstrap=boot["n_bootstrap"],
+                resampling_unit=boot["resampling_unit"],
+                n_patients=boot["n_patients"],
+                n_auroc_replicates=boot["n_replicates"],
+                n_auroc_discarded=boot["n_discarded"],
+            )
 
     return {
         "metrics": metrics,
         "probs": probs_dict,
         "labels": labels,
-        "demographics": all_demographics,
+        "label_known": label_known,
+        "subject_ids": subject_ids,
     }
 
 
 def compute_mfa_dropout_report(full_eval: dict, drop_echo_eval: dict) -> dict:
     report = {}
     for i, (_, target_name, display_name) in enumerate(TARGET_KEYS):
-        y_true = full_eval["labels"][:, i].astype(bool)
-        p_full = full_eval["probs"][target_name]
-        p_drop = drop_echo_eval["probs"][target_name]
+        known = full_eval["label_known"][:, i]
+        y_true = full_eval["labels"][known, i].astype(bool)
+        p_full = full_eval["probs"][target_name][known]
+        p_drop = drop_echo_eval["probs"][target_name][known]
 
         was_correct = (p_full >= 0.5) == y_true
         now_wrong = (p_drop >= 0.5) != y_true
-        induced_critical = was_correct & now_wrong & (y_true == 1)
+        induced_critical = was_correct & now_wrong & y_true
 
         silent_miss = induced_critical & (p_drop < 0.35)
         loud_miss = induced_critical & (p_drop >= 0.35)
@@ -184,6 +226,12 @@ def main():
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--n-bootstrap",
+        type=int,
+        default=1000,
+        help="bootstrap replicates for the test-split AUROC intervals",
+    )
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
@@ -215,14 +263,20 @@ def main():
         model.train()
         train_loss = 0.0
         for batch in loaders["train"]:
-            echo = batch.echo_emb.to(device)
-            ecg = batch.ecg_emb.to(device)
+            echo, ecg, echo_mask = model_inputs(batch, device)
             labels = batch.labels.to(device)
             grades = batch.grades.to(device)
 
             optimizer.zero_grad()
-            out = model(echo, ecg)
-            loss = compute_multitask_loss(out, labels, grades, bce_loss, ce_loss)
+            out = model(echo, ecg, echo_mask=echo_mask)
+            loss = compute_multitask_loss(
+                out,
+                labels,
+                grades,
+                bce_loss,
+                ce_loss,
+                label_known=batch.label_known.to(device),
+            )
             loss.backward()
             optimizer.step()
             train_loss += loss.item() * len(batch.labels)
@@ -230,9 +284,9 @@ def main():
         scheduler.step()
         train_loss /= len(loaders["train"].dataset)
 
-        # Validation evaluation
+        # Validation evaluation: point estimates only, no bootstrap per epoch
         val_eval = evaluate_model_on_split(model, loaders["val"], device)
-        mean_val_auc = np.mean([val_eval["metrics"][t]["auroc"] for _, t, _ in TARGET_KEYS])
+        mean_val_auc = selection_score(val_eval["metrics"])
 
         if mean_val_auc > best_val_auc:
             best_val_auc = mean_val_auc
@@ -254,9 +308,14 @@ def main():
         "Running Missing-Modality Evaluation on Held-out Test Split (n=%d)...",
         len(loaders["test"].dataset),
     )
-    full_eval = evaluate_model_on_split(model, loaders["test"], device)
-    drop_echo_eval = evaluate_model_on_split(model, loaders["test"], device, mask_modality="echo")
-    drop_ecg_eval = evaluate_model_on_split(model, loaders["test"], device, mask_modality="ecg")
+    test_kwargs = {"n_bootstrap": args.n_bootstrap, "seed": args.seed}
+    full_eval = evaluate_model_on_split(model, loaders["test"], device, **test_kwargs)
+    drop_echo_eval = evaluate_model_on_split(
+        model, loaders["test"], device, mask_modality="echo", **test_kwargs
+    )
+    drop_ecg_eval = evaluate_model_on_split(
+        model, loaders["test"], device, mask_modality="ecg", **test_kwargs
+    )
 
     # Modality Failure Analysis
     mfa_report = compute_mfa_dropout_report(full_eval, drop_echo_eval)
@@ -271,7 +330,12 @@ def main():
         table_rows.append(
             {
                 "Target": display_name,
-                "Full (Echo+ECG) AUROC": f"{f_res['auroc']:.3f} [{f_res['auroc_ci95'][0]:.3f}, {f_res['auroc_ci95'][1]:.3f}]",
+                "Full (Echo+ECG) AUROC": f"{f_res['auroc']:.3f}"
+                + (
+                    f" [{f_res['auroc_ci95'][0]:.3f}, {f_res['auroc_ci95'][1]:.3f}]"
+                    if "auroc_ci95" in f_res
+                    else ""
+                ),
                 "Drop-ECG (Echo Only) AUROC": f"{d_ecg['auroc']:.3f}",
                 "Drop-Echo (ECG Only) AUROC": f"{d_echo['auroc']:.3f}",
             }
@@ -285,6 +349,9 @@ def main():
         "n_train": len(loaders["train"].dataset),
         "n_val": len(loaders["val"].dataset),
         "n_test": len(loaders["test"].dataset),
+        "n_test_patients": int(np.unique(full_eval["subject_ids"]).size),
+        "bootstrap_resampling_unit": "patient",
+        "missing_modality_masking": NEURAL_MASKING[args.model],
         "full_multimodal": full_eval["metrics"],
         "drop_ecg": drop_ecg_eval["metrics"],
         "drop_echo": drop_echo_eval["metrics"],

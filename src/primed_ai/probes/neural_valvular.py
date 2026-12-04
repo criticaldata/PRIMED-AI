@@ -81,10 +81,16 @@ class ConcatMLPValvularProbe(nn.Module):
         *,
         mask_echo: bool = False,
         mask_ecg: bool = False,
+        echo_mask: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         # Handle 3D token inputs by pooling to 2D
         if echo_emb.ndim == 3:
-            echo_emb = echo_emb.mean(dim=1)
+            if echo_mask is None:
+                echo_emb = echo_emb.mean(dim=1)
+            else:
+                # padded clips are zero rows: average over the real ones only
+                valid = (~echo_mask).unsqueeze(-1).to(echo_emb.dtype)
+                echo_emb = (echo_emb * valid).sum(dim=1) / valid.sum(dim=1).clamp(min=1.0)
         if ecg_emb.ndim == 3:
             ecg_emb = ecg_emb.mean(dim=1)
 
