@@ -511,7 +511,14 @@ def replace_manifest_echo_embeddings(
     base = pd.read_parquet(base_manifest_path)
     echo = pd.read_parquet(echo_embeddings_path)
 
-    base_required = {"subject_id", "echo_study_id", "ecg_embedding"}
+    base_required = {
+        "subject_id",
+        "echo_study_id",
+        "ecg_study_id",
+        "lvef",
+        "split",
+        "ecg_embedding",
+    }
     echo_required = {
         "subject_id",
         "echo_study_id",
@@ -553,6 +560,27 @@ def replace_manifest_echo_embeddings(
     manifest["has_echo_embedding"] = manifest["echo_embedding"].notna()
     manifest["has_ecg_embedding"] = manifest["ecg_embedding"].notna()
 
+    # The ablation holds the cohort fixed, so every base row must get a replacement vector.
+    # A left join would otherwise keep unmatched rows with a null echo embedding and the
+    # downstream non-finite filter would silently shrink the cohort being compared.
+    if len(manifest) != len(base):
+        raise ValueError(
+            f"Replacement changed the row count: base has {len(base)}, result has {len(manifest)}"
+        )
+    # Counts only: tracebacks get pasted into issues and PRs, and these are MIMIC ids.
+    n_unmatched = int((~manifest["has_echo_embedding"]).sum())
+    if n_unmatched:
+        n_subjects = int(manifest.loc[~manifest["has_echo_embedding"], "subject_id"].nunique())
+        raise ValueError(
+            f"{n_unmatched} of {len(base)} base manifest rows have no replacement echo "
+            f"embedding ({n_subjects} subject(s)). Check that the replacement table covers "
+            "every echo_study_id in the base manifest."
+        )
+
+    # Validate (leakage, duplicates, counts) before anything is written, so a bad
+    # replacement never leaves a manifest on disk that looks usable.
+    summary = summarize_manifest(manifest)
+
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     metadata_csv_path.parent.mkdir(parents=True, exist_ok=True)
     summary_json_path.parent.mkdir(parents=True, exist_ok=True)
@@ -577,7 +605,6 @@ def replace_manifest_echo_embeddings(
     ]
     manifest[[c for c in metadata_columns if c in manifest]].to_csv(metadata_csv_path, index=False)
 
-    summary = summarize_manifest(manifest)
     summary["outputs"] = {
         "manifest_path": str(manifest_path),
         "metadata_csv_path": str(metadata_csv_path),
@@ -624,8 +651,9 @@ def summarize_manifest(manifest: pd.DataFrame) -> dict[str, Any]:
         "split_counts": {str(key): int(value) for key, value in split_counts.items()},
     }
     if summary["subject_split_leakage_count"]:
+        # Counts only in the message; the ids stay in the returned summary for local use.
         raise ValueError(
-            "Subject leakage across splits detected for "
-            f"{summary['subject_split_leakage_subject_ids'][:10]}"
+            "Subject leakage across splits detected: "
+            f"{summary['subject_split_leakage_count']} subject(s) appear in more than one split."
         )
     return summary
