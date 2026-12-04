@@ -30,6 +30,7 @@ from pathlib import Path
 import numpy as np
 
 from primed_ai.failure import (
+    UnsupportedSubset,
     analyze_modality_failure,
     make_synthetic_multimodal,
     masked_ridge_predict_fn,
@@ -129,10 +130,17 @@ def _run_predictions(predictions_path: str, out: str) -> None:
 
     def predict(present):
         if present not in preds:
-            raise SystemExit(f"no scored condition covers the modality subset {sorted(present)}")
+            # not SystemExit: the harness skips Shapley when an optional subset (the
+            # all-masked one) has no scored condition, and re-raises for a required one
+            raise UnsupportedSubset(
+                f"no scored condition covers the modality subset {sorted(present)}"
+            )
         return preds[present]
 
-    report = analyze_modality_failure(["echo", "ecg"], lvef, ef, predict)
+    try:
+        report = analyze_modality_failure(["echo", "ecg"], lvef, ef, predict)
+    except UnsupportedSubset as e:
+        raise SystemExit(e.args[0]) from None
     _emit(
         report,
         out,

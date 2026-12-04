@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from primed_ai.failure import (
+    UnsupportedSubset,
     analyze_modality_failure,
     classify_taxonomy,
     make_synthetic_multimodal,
@@ -65,6 +66,134 @@ def test_report_is_json_serializable():
     d = _run()
     assert "complementarity" in json.dumps(d)
     assert d["complementarity"]["matrix"]["modalities"] == ["echo", "ecg"]
+
+
+def test_shapley_efficiency_and_closed_form():
+    # exact Shapley over v(S) = -MAE(f(S)): the values must sum to the full-vs-empty MAE
+    # gap, and at N = 2 each phi has a closed form over the four subset MAEs
+    emb, lvef, ef, _ = make_synthetic_multimodal(n=600, seed=0)
+    train = stratified_train_mask(ef, 0.7, seed=12345)
+    test = ~train
+    pf = masked_ridge_predict_fn(emb, lvef, train)
+    report = analyze_modality_failure(
+        {m: emb[m][test] for m in emb}, lvef[test], ef[test], lambda present: pf(present)[test]
+    )
+    shap = report.complementarity["shapley_value"]
+    y = report.predictions["__labels__"]
+
+    def mae(key):
+        return float(np.abs(report.predictions[key] - y).mean())
+
+    assert sum(shap.values()) == pytest.approx(mae("") - mae("ecg,echo"), abs=1e-3)
+    closed_echo = 0.5 * ((mae("") - mae("echo")) + (mae("ecg") - mae("ecg,echo")))
+    assert shap["echo"] == pytest.approx(closed_echo, abs=1e-3)
+    assert shap["echo"] > shap["ecg"]  # planted dominance survives the attribution change
+
+
+def test_shapley_credits_redundant_modalities_beyond_loo():
+    # two equally strong modalities: leave-one-out under-credits each (the twin covers),
+    # Shapley counts the coalitions where the twin is absent and pays both more
+    from primed_ai.failure import make_synthetic_modalities
+
+    emb, lvef, ef = make_synthetic_modalities({"m1": 2.0, "m2": 2.0, "weak": 0.5}, n=750, seed=0)
+    train = stratified_train_mask(ef, 0.7, seed=1000)
+    test = ~train
+    pf = masked_ridge_predict_fn(emb, lvef, train)
+    c = analyze_modality_failure(
+        {m: emb[m][test] for m in emb}, lvef[test], ef[test], lambda present: pf(present)[test]
+    ).complementarity
+    loo, shap = c["marginal_value"], c["shapley_value"]
+    assert shap["m1"] > loo["m1"] and shap["m2"] > loo["m2"]
+    assert abs(shap["m1"] - shap["m2"]) < 1.0  # symmetric plants get symmetric credit
+    assert shap["weak"] < min(shap["m1"], shap["m2"])
+
+
+def test_shapley_none_when_empty_set_unsupported():
+    rng = np.random.default_rng(0)
+    y = rng.uniform(15, 75, 40)
+    gate = y <= 40
+
+    def predict_fn(present: frozenset) -> np.ndarray:
+        if not present:
+            raise UnsupportedSubset("cannot mask everything")
+        return y + rng.normal(0, len(present), 40)
+
+    report = analyze_modality_failure(["echo", "ecg"], y, gate, predict_fn)
+    assert report.complementarity["shapley_value"] is None
+    assert "[]" in report.complementarity["shapley_skipped"]
+    assert report.complementarity["marginal_value"]  # the rest of the report still works
+
+
+def _noisy_predictor(y, refuse=lambda present: False, error=UnsupportedSubset):
+    calls = []
+
+    def predict_fn(present: frozenset) -> np.ndarray:
+        calls.append(present)
+        if refuse(present):
+            raise error(sorted(present))
+        return y + 20.0 / (1 + len(present))
+
+    return predict_fn, calls
+
+
+def test_shapley_skipped_past_the_modality_cap():
+    y = np.random.default_rng(0).uniform(15, 75, 40)
+    names = [f"m{i}" for i in range(9)]
+    predict_fn, calls = _noisy_predictor(y)
+
+    c = analyze_modality_failure(names, y, y <= 40, predict_fn).complementarity
+
+    assert c["shapley_value"] is None and "more than 8" in c["shapley_skipped"]
+    # full + 9 singletons + 9 leave-one-out + 36 pairs, and not the 512 coalitions
+    assert len(calls) == len(set(calls)) == 55
+
+
+def test_partial_predictor_keeps_the_report_without_shapley():
+    # five modalities with saved predictions for everything except triples: only Shapley
+    # needs those, so the report must survive and say why Shapley is missing
+    y = np.random.default_rng(0).uniform(15, 75, 40)
+    names = list("abcde")
+    predict_fn, _ = _noisy_predictor(y, refuse=lambda present: len(present) == 3)
+
+    c = analyze_modality_failure(names, y, y <= 40, predict_fn).complementarity
+
+    assert c["shapley_value"] is None and "no prediction" in c["shapley_skipped"]
+    assert set(c["marginal_value"]) == set(names)
+
+
+def test_predictor_errors_are_not_swallowed():
+    y = np.random.default_rng(0).uniform(15, 75, 40)
+    # a subset the base report needs: unsupported is an error, not a quiet Shapley skip
+    predict_fn, _ = _noisy_predictor(y, refuse=lambda present: len(present) == 1)
+    with pytest.raises(UnsupportedSubset):
+        analyze_modality_failure(["echo", "ecg"], y, y <= 40, predict_fn)
+    # and a bug in the predictor never turns into a leave-one-out-only report
+    predict_fn, _ = _noisy_predictor(y, refuse=lambda present: not present, error=ValueError)
+    with pytest.raises(ValueError):
+        analyze_modality_failure(["echo", "ecg"], y, y <= 40, predict_fn)
+
+
+def test_shapley_on_the_nonlinear_probe():
+    # same planted data, MLP instead of Ridge: efficiency is a property of the game, not of
+    # the probe, so it has to hold here too
+    from primed_ai.failure import masked_mlp_predict_fn
+
+    emb, lvef, ef, _ = make_synthetic_multimodal(n=600, seed=0)
+    train = stratified_train_mask(ef, 0.7, seed=12345)
+    test = ~train
+    pf = masked_mlp_predict_fn(emb, lvef, train)
+    report = analyze_modality_failure(
+        {m: emb[m][test] for m in emb}, lvef[test], ef[test], lambda present: pf(present)[test]
+    )
+    c = report.complementarity
+    y = report.predictions["__labels__"]
+
+    def mae(key):
+        return float(np.abs(report.predictions[key] - y).mean())
+
+    assert c["shapley_skipped"] is None
+    assert sum(c["shapley_value"].values()) == pytest.approx(mae("") - mae("ecg,echo"), abs=1e-3)
+    assert c["shapley_value"]["echo"] > c["shapley_value"]["ecg"]
 
 
 def test_classify_taxonomy_categories():
