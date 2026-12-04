@@ -5,6 +5,10 @@
 (1) Multi-seed recovery (echo/ECG): does the harness reliably recover planted echo-dominance and
     the modality-specific silent-failure asymmetry across seeds?
 (2) N-modality generality (echo/ECG/labs): does it produce a genuine 3x3 complementarity matrix?
+(3) Classification mode (binary gate scored as a probability, E16): with a Youden threshold
+    chosen on validation, does it recover the same planted echo-dominance across seeds? It also
+    reports, per class, the share of right decisions within the 1-logit precision margin of the
+    threshold, so the symmetry of the imprecise rule can be read off the output.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from primed_ai.failure import (
     masked_ridge_predict_fn,
     stratified_train_mask,
 )
+from primed_ai.failure.classification import validate_planted_classification
 from primed_ai.failure.plots import plot_complementarity_matrix
 
 
@@ -92,6 +97,15 @@ def threemodal(out: str, figdir: str) -> dict:
     return d
 
 
+def classification(k: int, out: str) -> dict:
+    summary = validate_planted_classification(seeds=k)
+    Path(out).mkdir(parents=True, exist_ok=True)
+    (Path(out) / "validation_classification.json").write_text(json.dumps(summary, indent=2))
+    print("=== classification mode (", k, "seeds) ===")
+    print(json.dumps(summary, indent=2))
+    return summary
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--seeds", type=int, default=12)
@@ -100,6 +114,7 @@ def main() -> None:
     a = ap.parse_args()
     multiseed(a.seeds, a.out)
     threemodal(a.out, a.figdir)
+    classification(a.seeds, a.out)
 
 
 if __name__ == "__main__":

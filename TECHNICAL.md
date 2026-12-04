@@ -277,6 +277,40 @@ second model. The routes disagree substantially — the ridge harness puts drop-
 naming its producer, and the exported bundle names the file after it
 (`failure_report.fused.json` vs `failure_report.ridge.json`).
 
+**Binary gates (classification mode, E16).** For a gate scored directly as a probability
+(Task B's AS / MR / TR), `primed_ai.failure.classification.analyze_classification_failure`
+gives the same three views, defined on the probability:
+
+- *Taxonomy* on the decision `p >= t`: `critical` (split into missed disease and false alarm),
+  `imprecise` (right decision, but within `precision_margin` **logits** of `t`; default 1.0),
+  `correct` (right decision, at least that far from `t`). The distance is measured from the
+  operating threshold, not from the 0/1 label, so both classes are judged the same way. A
+  `|p − y|` rule would, at low prevalence, mark most calibrated true positives imprecise and
+  almost no negative.
+- *Complementarity* on the Brier score in place of MAE; log loss is reported beside it.
+- *Loud vs. silent*: a newly wrong decision is silent if the degraded probability sits at
+  least `confidence_margin` **logits** past `t` (default 1.0), else loud, counted separately
+  per error direction. Logits rather than probability, because at 10–15% prevalence `t` sits
+  near 0 and a fixed probability margin would mean different things on its two sides.
+
+`t` is chosen on validation with `choose_operating_threshold` (Youden's J, or the highest
+threshold meeting a target sensitivity) and travels in the report with its validation
+sensitivity, specificity and positive count; a bare number, including 0.5, is refused, and a
+hand-built threshold whose rule is neither is flagged (`threshold_rule_nonstandard`). For
+Task B both rules are reported: target sensitivity 0.90 is primary, matching the screening
+framing of #106, with Youden beside it. Below `min_val_positives` validation positives
+(default 10) the threshold is refused rather than chosen on a handful of cases; an explicit
+override warns and is recorded as `low_val_positives`.
+
+Labels must be 0/1 with no missing values. A target with unlabelled rows (an ungraded valve)
+is filtered per target before scoring; a missing label is never read as a class.
+
+The silent margin defaults to 1.0 logit. Each dropout entry also reports the silent rate at
+0.5, 1.0 and 2.0 logits (`silent_by_margin`), so a result does not rest on one cut, as the
+regression mode states its δ and κ. The probabilities should be calibrated on validation
+first, and the report records how (`calibration`). `scripts/validate_harness.py` checks the
+mode against planted structure alongside the regression mode.
+
 ---
 
 ## 8. Metrics
